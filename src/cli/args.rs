@@ -18,7 +18,9 @@ impl Args {
             if switches.contains(&name) {
                 values.entry(name.to_owned()).or_default();
             } else {
-                let v = it.next().ok_or_else(|| format!("`--{name}` needs a value"))?;
+                let v = it
+                    .next()
+                    .ok_or_else(|| format!("`--{name}` needs a value"))?;
                 values.entry(name.to_owned()).or_default().push(v.clone());
             }
         }
@@ -30,7 +32,10 @@ impl Args {
     }
 
     pub(crate) fn one(&self, name: &str) -> Option<&str> {
-        self.values.get(name).and_then(|v| v.last()).map(String::as_str)
+        self.values
+            .get(name)
+            .and_then(|v| v.last())
+            .map(String::as_str)
     }
 
     pub(crate) fn all(&self, name: &str) -> &[String] {
@@ -39,7 +44,10 @@ impl Args {
 
     pub(crate) fn number(&self, name: &str) -> Result<Option<u64>, String> {
         self.one(name)
-            .map(|v| v.parse().map_err(|_| format!("`--{name}` must be a number, got `{v}`")))
+            .map(|v| {
+                v.parse()
+                    .map_err(|_| format!("`--{name}` must be a number, got `{v}`"))
+            })
             .transpose()
     }
 

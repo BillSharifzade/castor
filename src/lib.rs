@@ -3,11 +3,15 @@
 
 pub mod bugs;
 pub mod codec;
-pub mod lin;
+pub mod commands;
 pub mod fs;
 pub mod kv;
+pub mod lin;
 pub mod node;
+pub mod peer;
 pub mod raft;
+pub mod resp;
+pub mod server;
 pub mod sim;
 pub mod sm;
 pub mod wal;

@@ -38,7 +38,15 @@ fn apply_common(cfg: &mut SimConfig, a: &Args) -> Result<(), String> {
 
 pub(crate) fn sim(args: &[String]) -> Result<ExitCode, String> {
     let a = Args::parse(args, &["no-color", "no-faults"])?;
-    a.only(&["seed", "nodes", "width", "svg", "no-color", "no-faults", "bug"])?;
+    a.only(&[
+        "seed",
+        "nodes",
+        "width",
+        "svg",
+        "no-color",
+        "no-faults",
+        "bug",
+    ])?;
     let seed = a.number("seed")?.ok_or("`--seed` is required")?;
     let mut cfg = SimConfig::from_seed(seed);
     cfg.record_trace = true;
@@ -53,14 +61,24 @@ pub(crate) fn sim(args: &[String]) -> Result<ExitCode, String> {
             .and_then(|c| c.parse::<usize>().ok())
             .map_or(100, |c| c.saturating_sub(12)),
     };
-    let color = !a.has("no-color") && std::env::var_os("NO_COLOR").is_none() && std::io::stdout().is_terminal();
+    let color = !a.has("no-color")
+        && std::env::var_os("NO_COLOR").is_none()
+        && std::io::stdout().is_terminal();
     print!("{}", render::terminal(&outcome, width, color));
-    eprintln!("simulated in {:.0} ms of real time", took.as_secs_f64() * 1e3);
+    eprintln!(
+        "simulated in {:.0} ms of real time",
+        took.as_secs_f64() * 1e3
+    );
     if let Some(path) = a.one("svg") {
-        std::fs::write(path, render::svg(&outcome)).map_err(|e| format!("cannot write {path}: {e}"))?;
+        std::fs::write(path, render::svg(&outcome))
+            .map_err(|e| format!("cannot write {path}: {e}"))?;
         eprintln!("wrote {path}");
     }
-    Ok(if outcome.violation.is_some() { ExitCode::from(1) } else { ExitCode::SUCCESS })
+    Ok(if outcome.violation.is_some() {
+        ExitCode::from(1)
+    } else {
+        ExitCode::SUCCESS
+    })
 }
 
 pub(crate) fn soak(args: &[String]) -> Result<ExitCode, String> {
@@ -79,7 +97,8 @@ pub(crate) fn soak(args: &[String]) -> Result<ExitCode, String> {
     let started = Instant::now();
     let mut handles = Vec::new();
     for _ in 0..jobs {
-        let (next, failures, totals, base) = (next.clone(), failures.clone(), totals.clone(), base.clone());
+        let (next, failures, totals, base) =
+            (next.clone(), failures.clone(), totals.clone(), base.clone());
         handles.push(std::thread::spawn(move || {
             loop {
                 let i = next.fetch_add(1, Ordering::Relaxed);
@@ -103,10 +122,17 @@ pub(crate) fn soak(args: &[String]) -> Result<ExitCode, String> {
                     t[5] += out.stats.virtual_us / 1_000;
                     t[6] += u64::from(out.stats.check_unknown);
                 }
-                if let Some(v) = out.violation {
-                    if let Ok(mut f) = failures.lock() {
-                        f.push((seed, format!("{}: {}", v.kind.name(), v.detail.lines().next().unwrap_or(""))));
-                    }
+                if let Some(v) = out.violation
+                    && let Ok(mut f) = failures.lock()
+                {
+                    f.push((
+                        seed,
+                        format!(
+                            "{}: {}",
+                            v.kind.name(),
+                            v.detail.lines().next().unwrap_or("")
+                        ),
+                    ));
                 }
             }
         }));
@@ -115,18 +141,37 @@ pub(crate) fn soak(args: &[String]) -> Result<ExitCode, String> {
         let _ = h.join();
     }
     let took = started.elapsed();
-    let mut failures = failures.lock().map_err(|_| "poisoned lock".to_owned())?.clone();
+    let mut failures = failures
+        .lock()
+        .map_err(|_| "poisoned lock".to_owned())?
+        .clone();
     failures.sort_unstable();
     let t = *totals.lock().map_err(|_| "poisoned lock".to_owned())?;
-    println!("seeds run        {} (from {} to {})", t[0], from, from + count.saturating_sub(1));
-    println!("real time        {:.1} s on {} threads", took.as_secs_f64(), jobs);
+    println!(
+        "seeds run        {} (from {} to {})",
+        t[0],
+        from,
+        from + count.saturating_sub(1)
+    );
+    println!(
+        "real time        {:.1} s on {} threads",
+        took.as_secs_f64(),
+        jobs
+    );
     println!("virtual time     {:.1} hours", t[5] as f64 / 3_600_000.0);
     println!("operations       {} checked for linearizability", t[1]);
-    println!("faults           {} crashes, {} partitions, {} elections", t[2], t[3], t[4]);
+    println!(
+        "faults           {} crashes, {} partitions, {} elections",
+        t[2], t[3], t[4]
+    );
     println!("checker budget   exhausted on {} seeds", t[6]);
     println!("failing seeds    {}", failures.len());
     for (seed, why) in failures.iter().take(10) {
         println!("  seed {seed}: {why}");
     }
-    Ok(if failures.is_empty() { ExitCode::SUCCESS } else { ExitCode::from(1) })
+    Ok(if failures.is_empty() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(1)
+    })
 }

@@ -49,7 +49,12 @@ fn build(trace: &Trace) -> Model {
         violation: None,
     };
     let mut open_partition: Option<(u64, Partition)> = None;
-    let switch = |spans: &mut Vec<Vec<Span>>, cur: &mut Vec<(u64, State, Term)>, node: usize, at: u64, state: State, term: Term| {
+    let switch = |spans: &mut Vec<Vec<Span>>,
+                  cur: &mut Vec<(u64, State, Term)>,
+                  node: usize,
+                  at: u64,
+                  state: State,
+                  term: Term| {
         if let (Some(c), Some(s)) = (cur.get_mut(node), spans.get_mut(node)) {
             if at > c.0 {
                 s.push(Span {
@@ -64,7 +69,9 @@ fn build(trace: &Trace) -> Model {
     };
     for (at, kind) in &trace.events {
         match kind {
-            TraceKind::Role { node, role, term } => switch(&mut spans, &mut cur, *node, *at, State::Role(*role), *term),
+            TraceKind::Role { node, role, term } => {
+                switch(&mut spans, &mut cur, *node, *at, State::Role(*role), *term)
+            }
             TraceKind::Crash { node, torn } => {
                 let term = cur.get(*node).map_or(0, |c| c.2);
                 switch(&mut spans, &mut cur, *node, *at, State::Down, term);
@@ -72,7 +79,14 @@ fn build(trace: &Trace) -> Model {
             }
             TraceKind::Restart { node } => {
                 let term = cur.get(*node).map_or(0, |c| c.2);
-                switch(&mut spans, &mut cur, *node, *at, State::Role(Role::Follower), term);
+                switch(
+                    &mut spans,
+                    &mut cur,
+                    *node,
+                    *at,
+                    State::Role(Role::Follower),
+                    term,
+                );
             }
             TraceKind::Partition(p) => {
                 if let Some((from, old)) = open_partition.take() {
@@ -95,15 +109,15 @@ fn build(trace: &Trace) -> Model {
     }
     for node in 0..n {
         let (from, state, term) = cur.get(node).copied().unwrap_or((0, State::Down, 0));
-        if let Some(s) = spans.get_mut(node) {
-            if end > from {
-                s.push(Span {
-                    from,
-                    to: end,
-                    state,
-                    term,
-                });
-            }
+        if let Some(s) = spans.get_mut(node)
+            && end > from
+        {
+            s.push(Span {
+                from,
+                to: end,
+                state,
+                term,
+            });
         }
     }
     m.spans = spans;
@@ -127,7 +141,11 @@ fn describe_partition(p: &Partition, nodes: usize) -> String {
             .collect();
         return parts.join("|");
     }
-    let cuts: Vec<String> = p.cut.iter().map(|&(a, b)| format!("{}>{}", a + 1, b + 1)).collect();
+    let cuts: Vec<String> = p
+        .cut
+        .iter()
+        .map(|&(a, b)| format!("{}>{}", a + 1, b + 1))
+        .collect();
     format!("cut {}", cuts.join(" "))
 }
 
@@ -152,16 +170,27 @@ struct Paint {
 impl Paint {
     fn accent(&self, s: &str) -> String {
         if self.color {
-            format!("\x1b[38;2;{};{};{}m{s}\x1b[0m", ACCENT_RGB.0, ACCENT_RGB.1, ACCENT_RGB.2)
+            format!(
+                "\x1b[38;2;{};{};{}m{s}\x1b[0m",
+                ACCENT_RGB.0, ACCENT_RGB.1, ACCENT_RGB.2
+            )
         } else {
             s.to_owned()
         }
     }
     fn dim(&self, s: &str) -> String {
-        if self.color { format!("\x1b[38;5;243m{s}\x1b[0m") } else { s.to_owned() }
+        if self.color {
+            format!("\x1b[38;5;243m{s}\x1b[0m")
+        } else {
+            s.to_owned()
+        }
     }
     fn bold(&self, s: &str) -> String {
-        if self.color { format!("\x1b[1m{s}\x1b[0m") } else { s.to_owned() }
+        if self.color {
+            format!("\x1b[1m{s}\x1b[0m")
+        } else {
+            s.to_owned()
+        }
     }
 }
 
@@ -192,7 +221,13 @@ pub fn terminal(outcome: &Outcome, width: usize, color: bool) -> String {
 
     // Axis.
     let mut axis = vec![' '; cols];
-    let step_s = if m.end > 40_000_000 { 10 } else if m.end > 15_000_000 { 5 } else { 2 };
+    let step_s = if m.end > 40_000_000 {
+        10
+    } else if m.end > 15_000_000 {
+        5
+    } else {
+        2
+    };
     let mut sec = 0u64;
     while sec * 1_000_000 < m.end {
         let c = col_of(sec * 1_000_000);
@@ -203,8 +238,21 @@ pub fn terminal(outcome: &Outcome, width: usize, color: bool) -> String {
         }
         sec += step_s;
     }
-    let _ = writeln!(out, "{}{}", label(""), p.dim(&axis.iter().collect::<String>()));
-    let rule: String = (0..cols).map(|c| if col_of(c as u64 * col_us) % 10 == 0 { '┬' } else { '─' }).collect();
+    let _ = writeln!(
+        out,
+        "{}{}",
+        label(""),
+        p.dim(&axis.iter().collect::<String>())
+    );
+    let rule: String = (0..cols)
+        .map(|c| {
+            if col_of(c as u64 * col_us) % 10 == 0 {
+                '┬'
+            } else {
+                '─'
+            }
+        })
+        .collect();
     let _ = writeln!(out, "{}{}", label(""), p.dim(&rule));
 
     // Node rows.
@@ -213,16 +261,19 @@ pub fn terminal(outcome: &Outcome, width: usize, color: bool) -> String {
         for s in spans {
             let (a, b) = (col_of(s.from), col_of(s.to.saturating_sub(1)));
             for c in a..=b {
-                if let Some(cell) = cells.get_mut(c) {
-                    if rank(s.state) >= cell.0 {
-                        *cell = (rank(s.state), s.state);
-                    }
+                if let Some(cell) = cells.get_mut(c)
+                    && rank(s.state) >= cell.0
+                {
+                    *cell = (rank(s.state), s.state);
                 }
             }
         }
         let mut line = String::new();
         for (c, &(_, state)) in cells.iter().enumerate() {
-            let crashed_here = m.crashes.iter().any(|&(n, at, _)| n == node && col_of(at) == c);
+            let crashed_here = m
+                .crashes
+                .iter()
+                .any(|&(n, at, _)| n == node && col_of(at) == c);
             let glyph = match state {
                 State::Role(Role::Leader) => p.accent("█"),
                 State::Role(Role::Candidate) => "▅".to_owned(),
@@ -272,7 +323,10 @@ pub fn terminal(outcome: &Outcome, width: usize, color: bool) -> String {
         max_term_seen = term;
         let c = col_of(at);
         let text = format!("t{term}");
-        if term_row.get(c..c + text.len()).is_some_and(|w| w.iter().all(|&ch| ch == ' ')) {
+        if term_row
+            .get(c..c + text.len())
+            .is_some_and(|w| w.iter().all(|&ch| ch == ' '))
+        {
             for (k, ch) in text.chars().enumerate() {
                 if let Some(x) = term_row.get_mut(c + k) {
                     *x = ch;
@@ -285,7 +339,12 @@ pub fn terminal(outcome: &Outcome, width: usize, color: bool) -> String {
         .map(|c| c.map_or(p.dim("·"), |d| p.accent(&d.to_string())))
         .collect();
     let _ = writeln!(out, "{}{}", label("leader"), leader_line);
-    let _ = writeln!(out, "{}{}", label("term"), p.dim(&term_row.iter().collect::<String>()));
+    let _ = writeln!(
+        out,
+        "{}{}",
+        label("term"),
+        p.dim(&term_row.iter().collect::<String>())
+    );
 
     // Network.
     let mut net_row = vec![' '; cols];
@@ -303,7 +362,12 @@ pub fn terminal(outcome: &Outcome, width: usize, color: bool) -> String {
             }
         }
     }
-    let _ = writeln!(out, "{}{}", label("net"), p.dim(&net_row.iter().collect::<String>()));
+    let _ = writeln!(
+        out,
+        "{}{}",
+        label("net"),
+        p.dim(&net_row.iter().collect::<String>())
+    );
 
     // Commit progress and client operations as sparklines.
     let spark = |counts: &[u64]| -> String {
@@ -314,8 +378,11 @@ pub fn terminal(outcome: &Outcome, width: usize, color: bool) -> String {
                 if c == 0 {
                     ' '
                 } else {
-                    let level = ((c * 7 + max - 1) / max).clamp(1, 8) as usize;
-                    ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'].get(level - 1).copied().unwrap_or('█')
+                    let level = (c * 7).div_ceil(max).clamp(1, 8) as usize;
+                    ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█']
+                        .get(level - 1)
+                        .copied()
+                        .unwrap_or('█')
                 }
             })
             .collect()
@@ -347,7 +414,12 @@ pub fn terminal(outcome: &Outcome, width: usize, color: bool) -> String {
     }
     let _ = writeln!(out, "{}{}", label("commit"), p.dim(&spark(&commit_rate)));
     let _ = writeln!(out, "{}{}", label("acked"), p.dim(&spark(&ok)));
-    let _ = writeln!(out, "{}{}", label("timeout"), p.dim(&lost.iter().collect::<String>()));
+    let _ = writeln!(
+        out,
+        "{}{}",
+        label("timeout"),
+        p.dim(&lost.iter().collect::<String>())
+    );
     out.push('\n');
 
     // Legend and verdict.
@@ -384,9 +456,18 @@ pub fn terminal(outcome: &Outcome, width: usize, color: bool) -> String {
             let check = if st.check_unknown {
                 "checker ran out of budget".to_owned()
             } else {
-                format!("linearizable ({} operations, {} search steps)", st.history_ops, st.check_steps)
+                format!(
+                    "linearizable ({} operations, {} search steps)",
+                    st.history_ops, st.check_steps
+                )
             };
-            let _ = writeln!(out, "{}{} {}", label(""), p.accent("no violation"), p.dim(&check));
+            let _ = writeln!(
+                out,
+                "{}{} {}",
+                label(""),
+                p.accent("no violation"),
+                p.dim(&check)
+            );
         }
         Some(v) => {
             let _ = writeln!(
@@ -405,7 +486,9 @@ pub fn terminal(outcome: &Outcome, width: usize, color: bool) -> String {
 }
 
 fn esc(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
 }
 
 /// Draw the run as a standalone SVG.
@@ -426,7 +509,11 @@ pub fn svg(outcome: &Outcome) -> String {
     let ops_y = commit_y + commit_h + 26.0;
     let ops_h = 28.0;
     let verdict_y = ops_y + ops_h + 40.0;
-    let extra = outcome.violation.as_ref().map_or(0, |v| v.detail.lines().count().min(6)) as f64 * 16.0;
+    let extra = outcome
+        .violation
+        .as_ref()
+        .map_or(0, |v| v.detail.lines().count().min(6)) as f64
+        * 16.0;
     let h = verdict_y + 34.0 + extra;
 
     let mut s = String::new();
@@ -449,7 +536,13 @@ pub fn svg(outcome: &Outcome) -> String {
     );
 
     // Time axis.
-    let step = if m.end > 40_000_000 { 10 } else if m.end > 15_000_000 { 4 } else { 2 };
+    let step = if m.end > 40_000_000 {
+        10
+    } else if m.end > 15_000_000 {
+        4
+    } else {
+        2
+    };
     let mut sec = 0u64;
     while sec * 1_000_000 <= m.end {
         let px = x(sec * 1_000_000);
@@ -489,7 +582,12 @@ pub fn svg(outcome: &Outcome) -> String {
             );
         }
     }
-    let _ = writeln!(s, r##"<text x="{x0}" y="{y}" fill="#8c8c8c" text-anchor="end">network</text>"##, x0 = left - 12.0, y = net_y);
+    let _ = writeln!(
+        s,
+        r##"<text x="{x0}" y="{y}" fill="#8c8c8c" text-anchor="end">network</text>"##,
+        x0 = left - 12.0,
+        y = net_y
+    );
 
     // Node rows.
     for (node, spans) in m.spans.iter().enumerate() {
@@ -500,6 +598,11 @@ pub fn svg(outcome: &Outcome) -> String {
             x0 = left - 12.0,
             y = cy + 4.0,
             id = node + 1
+        );
+        let _ = writeln!(
+            s,
+            r##"<rect x="{left}" y="{y:.1}" width="{plot}" height="1.5" fill="#5a5a5a"/>"##,
+            y = cy - 0.75
         );
         for sp in spans {
             let (a, b) = (x(sp.from), x(sp.to));
@@ -521,34 +624,28 @@ pub fn svg(outcome: &Outcome) -> String {
                         );
                     }
                 }
-                State::Role(Role::Candidate) => {
+                State::Role(Role::Candidate) if b - a >= 0.4 => {
                     let _ = writeln!(
                         s,
                         r##"<rect x="{a:.1}" y="{y:.1}" width="{wd:.1}" height="6" fill="#d8d8d8"/>"##,
                         y = cy - 3.0
                     );
                 }
-                State::Role(Role::PreCandidate) => {
+                State::Role(Role::PreCandidate) if b - a >= 0.4 => {
                     let _ = writeln!(
                         s,
                         r##"<rect x="{a:.1}" y="{y:.1}" width="{wd:.1}" height="4" fill="#7a7a7a"/>"##,
                         y = cy - 2.0
                     );
                 }
-                State::Role(Role::Follower) => {
+                State::Down if b - a >= 0.4 => {
                     let _ = writeln!(
                         s,
-                        r##"<rect x="{a:.1}" y="{y:.1}" width="{wd:.1}" height="1.5" fill="#5a5a5a"/>"##,
-                        y = cy - 0.75
-                    );
-                }
-                State::Down => {
-                    let _ = writeln!(
-                        s,
-                        r##"<rect x="{a:.1}" y="{y:.1}" width="{wd:.1}" height="12" fill="none" stroke="#4a4a4a" stroke-dasharray="2 3"/>"##,
+                        r##"<rect x="{a:.1}" y="{y:.1}" width="{wd:.1}" height="12" fill="#0c0c0c" stroke="#4a4a4a" stroke-dasharray="2 3"/>"##,
                         y = cy - 6.0
                     );
                 }
+                _ => {}
             }
         }
     }
@@ -571,19 +668,46 @@ pub fn svg(outcome: &Outcome) -> String {
 
     // Commit index.
     let max_commit = m.commits.last().map_or(1, |c| c.1).max(1);
-    let _ = writeln!(s, r##"<text x="{x0}" y="{y}" fill="#8c8c8c" text-anchor="end">commit</text>"##, x0 = left - 12.0, y = commit_y + commit_h / 2.0);
+    let _ = writeln!(
+        s,
+        r##"<text x="{x0}" y="{y}" fill="#8c8c8c" text-anchor="end">commit</text>"##,
+        x0 = left - 12.0,
+        y = commit_y + commit_h / 2.0
+    );
     let ybase = commit_y + commit_h;
     let mut line = format!("M{:.1},{ybase:.1}", x(0));
     let mut prev = 0u64;
     for &(at, idx) in &m.commits {
         let px = x(at);
-        let _ = write!(line, " L{px:.1},{:.1} L{px:.1},{:.1}", ybase - commit_h * prev as f64 / max_commit as f64, ybase - commit_h * idx as f64 / max_commit as f64);
+        let _ = write!(
+            line,
+            " L{px:.1},{:.1} L{px:.1},{:.1}",
+            ybase - commit_h * prev as f64 / max_commit as f64,
+            ybase - commit_h * idx as f64 / max_commit as f64
+        );
         prev = idx;
     }
-    let _ = write!(line, " L{:.1},{:.1}", x(m.end), ybase - commit_h * prev as f64 / max_commit as f64);
-    let _ = writeln!(s, r##"<path d="{line} L{:.1},{ybase:.1} Z" fill="#ffffff" fill-opacity="0.07" stroke="none"/>"##, x(m.end));
-    let _ = writeln!(s, r##"<path d="{line}" fill="none" stroke="#bdbdbd" stroke-width="1"/>"##);
-    let _ = writeln!(s, r##"<text x="{x0:.1}" y="{y}" fill="#6e6e6e" font-size="10" text-anchor="end">{max_commit}</text>"##, x0 = left + plot, y = commit_y - 3.0);
+    let _ = write!(
+        line,
+        " L{:.1},{:.1}",
+        x(m.end),
+        ybase - commit_h * prev as f64 / max_commit as f64
+    );
+    let _ = writeln!(
+        s,
+        r##"<path d="{line} L{:.1},{ybase:.1} Z" fill="#ffffff" fill-opacity="0.07" stroke="none"/>"##,
+        x(m.end)
+    );
+    let _ = writeln!(
+        s,
+        r##"<path d="{line}" fill="none" stroke="#bdbdbd" stroke-width="1"/>"##
+    );
+    let _ = writeln!(
+        s,
+        r##"<text x="{x0:.1}" y="{y}" fill="#6e6e6e" font-size="10" text-anchor="end">{max_commit}</text>"##,
+        x0 = left + plot,
+        y = commit_y - 3.0
+    );
 
     // Client operations per bucket.
     let buckets = 120usize;
@@ -607,7 +731,12 @@ pub fn svg(outcome: &Outcome) -> String {
         }
     }
     let max_ok = ok.iter().copied().max().unwrap_or(1).max(1);
-    let _ = writeln!(s, r##"<text x="{x0}" y="{y}" fill="#8c8c8c" text-anchor="end">acked</text>"##, x0 = left - 12.0, y = ops_y + ops_h / 2.0 + 4.0);
+    let _ = writeln!(
+        s,
+        r##"<text x="{x0}" y="{y}" fill="#8c8c8c" text-anchor="end">acked</text>"##,
+        x0 = left - 12.0,
+        y = ops_y + ops_h / 2.0 + 4.0
+    );
     for (b, &c) in ok.iter().enumerate() {
         let bh = ops_h * c as f64 / max_ok as f64;
         let _ = writeln!(
@@ -655,7 +784,10 @@ pub fn svg(outcome: &Outcome) -> String {
         let check = if st.check_unknown {
             "checker ran out of budget".to_owned()
         } else {
-            format!("linearizable · {} operations · {} search steps", st.history_ops, st.check_steps)
+            format!(
+                "linearizable · {} operations · {} search steps",
+                st.history_ops, st.check_steps
+            )
         };
         let _ = writeln!(
             s,

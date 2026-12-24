@@ -53,13 +53,17 @@ pub struct Budget {
     pub max_steps: u64,
     /// Most cached states for one partition.
     pub max_cache: usize,
+    /// Most memory, in bytes, the cached states of one partition may take. Each cached state holds
+    /// a bit set with one bit per operation, so long histories need a byte limit as well.
+    pub max_cache_bytes: usize,
 }
 
 impl Default for Budget {
     fn default() -> Budget {
         Budget {
-            max_steps: 50_000_000,
+            max_steps: 20_000_000,
             max_cache: 1_000_000,
+            max_cache_bytes: 64 << 20,
         }
     }
 }
@@ -95,6 +99,8 @@ pub struct Report {
     pub steps: u64,
 }
 
+type Ev<M> = Event<<M as Model>::Op, <M as Model>::Ret>;
+
 const NIL: usize = usize::MAX;
 
 struct Node {
@@ -107,7 +113,7 @@ struct Node {
 
 /// Check `history` against model `M`.
 pub fn check<M: Model>(history: &[Event<M::Op, M::Ret>], budget: Budget) -> Report {
-    let mut parts: BTreeMap<u64, Vec<&Event<M::Op, M::Ret>>> = BTreeMap::new();
+    let mut parts: BTreeMap<u64, Vec<&Ev<M>>> = BTreeMap::new();
     for e in history {
         parts.entry(M::partition(&e.op)).or_default().push(e);
     }
@@ -168,16 +174,19 @@ fn check_partition<M: Model>(
             if let Some(c) = call_node.get_mut(op) {
                 *c = id;
             }
-        } else if let Some(&c) = call_node.get(op) {
-            if let Some(cn) = nodes.get_mut(c) {
-                cn.matching = id;
-            }
+        } else if let Some(&c) = call_node.get(op)
+            && let Some(cn) = nodes.get_mut(c)
+        {
+            cn.matching = id;
         }
     }
 
     let words = n.div_ceil(64).max(1);
     let mut linearised = vec![0u64; words];
     let mut cache: HashSet<(Vec<u64>, M::State)> = HashSet::new();
+    let cache_limit = budget
+        .max_cache
+        .min(budget.max_cache_bytes / (words * 8 + 96));
     let mut stack: Vec<(usize, M::State)> = Vec::new();
     let mut state = M::init();
     let mut best = 0usize;
@@ -205,7 +214,7 @@ fn check_partition<M: Model>(
 
     while nodes.first().is_some_and(|h| h.next != NIL) {
         *steps += 1;
-        if *steps > budget.max_steps || cache.len() > budget.max_cache {
+        if *steps > budget.max_steps || cache.len() > cache_limit {
             return Verdict::Unknown;
         }
         let Some(cur) = nodes.get(entry) else {
@@ -272,8 +281,14 @@ fn check_partition<M: Model>(
 
 fn describe<Op: Debug, Ret: Debug>(e: &Event<Op, Ret>) -> String {
     match &e.complete {
-        Some((t, r)) => format!("client {} {:?} -> {:?}  [{}..{}]", e.client, e.op, r, e.invoke, t),
-        None => format!("client {} {:?} -> (no response)  [{}..]", e.client, e.op, e.invoke),
+        Some((t, r)) => format!(
+            "client {} {:?} -> {:?}  [{}..{}]",
+            e.client, e.op, r, e.invoke, t
+        ),
+        None => format!(
+            "client {} {:?} -> (no response)  [{}..]",
+            e.client, e.op, e.invoke
+        ),
     }
 }
 
@@ -358,7 +373,11 @@ mod tests {
                 ev(0, Op::Write(1), 1, Some((10, Ret::Ok))),
                 ev(1, Op::Read, 2, Some((3, Ret::Value(seen)))),
             ];
-            assert_eq!(verdict(&h), Verdict::Linearizable, "read of {seen} overlapping a write");
+            assert_eq!(
+                verdict(&h),
+                Verdict::Linearizable,
+                "read of {seen} overlapping a write"
+            );
         }
     }
 
@@ -432,6 +451,79 @@ mod tests {
         assert!(matches!(verdict(&h), Verdict::NotLinearizable { .. }));
     }
 
+    /// A history produced by a real register: each operation takes effect at one instant inside its interval.
+    fn generate(seed: u64, ops: usize, clients: usize) -> Vec<Event<Op, Ret>> {
+        let mut rng = crate::sim::rng::Rng::new(seed);
+        let mut reg = 0i64;
+        let mut clock = 0u64;
+        // (client, op, invoke, effect_at, complete, ret)
+        let mut open: Vec<Option<(Op, u64)>> = vec![None; clients];
+        let mut effects: Vec<Option<(usize, Ret)>> = vec![None; clients];
+        let mut out = Vec::new();
+        let mut started = 0;
+        while started < ops || open.iter().any(Option::is_some) {
+            clock += 1;
+            let c = rng.below(clients as u64) as usize;
+            match (open[c].clone(), effects[c].clone()) {
+                (None, _) if started < ops => {
+                    let op = match rng.below(3) {
+                        0 => Op::Read,
+                        1 => Op::Write(rng.below(5) as i64),
+                        _ => Op::Cas(rng.below(5) as i64, rng.below(5) as i64),
+                    };
+                    open[c] = Some((op, clock));
+                    started += 1;
+                }
+                (Some((op, _)), None) => {
+                    let (next, ret) = Register::step(&reg, &op);
+                    reg = next;
+                    effects[c] = Some((0, ret));
+                }
+                (Some((op, invoke)), Some((_, ret))) => {
+                    out.push(Event {
+                        client: c,
+                        op,
+                        invoke,
+                        complete: Some((clock, ret)),
+                    });
+                    open[c] = None;
+                    effects[c] = None;
+                }
+                _ => {}
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn histories_from_a_real_register_are_always_accepted() {
+        for seed in 0..200 {
+            let h = generate(seed, 40, 4);
+            assert_eq!(verdict(&h), Verdict::Linearizable, "seed {seed}");
+        }
+    }
+
+    #[test]
+    fn corrupting_one_read_of_a_real_history_is_usually_rejected_and_never_crashes() {
+        let mut rejected = 0;
+        let mut tried = 0;
+        for seed in 0..200 {
+            let mut h = generate(seed, 40, 4);
+            if let Some(e) = h.iter_mut().find(|e| matches!(e.op, Op::Read)) {
+                e.complete = e.complete.take().map(|(t, _)| (t, Ret::Value(99)));
+                tried += 1;
+                // 99 is never written, so no order can explain this read.
+                if matches!(verdict(&h), Verdict::NotLinearizable { .. }) {
+                    rejected += 1;
+                }
+            }
+        }
+        assert_eq!(
+            rejected, tried,
+            "a read of a value nobody wrote must always be rejected"
+        );
+    }
+
     #[test]
     fn budget_exhaustion_is_reported_as_unknown() {
         let h: Vec<_> = (0..12)
@@ -442,6 +534,7 @@ mod tests {
             Budget {
                 max_steps: 3,
                 max_cache: 10,
+                max_cache_bytes: 1 << 20,
             },
         );
         assert_eq!(r.verdict, Verdict::Unknown);

@@ -256,6 +256,12 @@ struct Hist<Op, Ret> {
     is_read: bool,
 }
 
+/// A healthy run takes about 100 thousand events; a run far beyond that is a livelock.
+const MAX_EVENTS: u64 = 3_000_000;
+
+type HistOf<W> =
+    Hist<<<W as Workload>::Model as Model>::Op, <<W as Workload>::Model as Model>::Ret>;
+
 struct ClientState {
     current: Option<(Token, usize)>,
     leader: Option<usize>,
@@ -274,7 +280,7 @@ struct World<'a, W: Workload> {
     slots: Vec<Slot<W::Sm>>,
     partition: Partition,
     clients: Vec<ClientState>,
-    hist: Vec<Hist<<W::Model as Model>::Op, <W::Model as Model>::Ret>>,
+    hist: Vec<HistOf<W>>,
     leaders: BTreeMap<Term, usize>,
     applied: BTreeMap<u64, (Term, u64)>,
     gen_clients: bool,
@@ -402,7 +408,10 @@ impl<'a, W: Workload> World<'a, W> {
     fn fail(&mut self, kind: ViolationKind, detail: String) {
         if self.violation.is_none() {
             if self.cfg.record_trace {
-                self.trace.push(self.now, TraceKind::Violation(format!("{}: {detail}", kind.name())));
+                self.trace.push(
+                    self.now,
+                    TraceKind::Violation(format!("{}: {detail}", kind.name())),
+                );
             }
             self.violation = Some(Violation {
                 kind,
@@ -429,8 +438,11 @@ impl<'a, W: Workload> World<'a, W> {
             if finished || self.violation.is_some() {
                 break;
             }
-            if self.stats.events > 50_000_000 {
-                self.fail(ViolationKind::NoProgress, "event budget exhausted".into());
+            if self.stats.events > MAX_EVENTS {
+                self.fail(
+                    ViolationKind::NoProgress,
+                    format!("more than {MAX_EVENTS} events: the nodes are stuck in a message loop"),
+                );
                 break;
             }
         }
@@ -441,7 +453,8 @@ impl<'a, W: Workload> World<'a, W> {
     fn handle(&mut self, ev: Ev) {
         match ev {
             Ev::Tick(i) => {
-                let at = self.now + self.cfg.tick_us - self.cfg.tick_us / 10 + self.rng.below(self.cfg.tick_us / 5 + 1);
+                let at = self.now + self.cfg.tick_us - self.cfg.tick_us / 10
+                    + self.rng.below(self.cfg.tick_us / 5 + 1);
                 self.push(at, Ev::Tick(i));
                 let entropy = self.rng.next_u64();
                 if let Some(n) = self.slots[i].node.as_mut() {
@@ -531,7 +544,12 @@ impl<'a, W: Workload> World<'a, W> {
                 match self.leaders.get(&st.term) {
                     Some(&other) if other != i => self.fail(
                         ViolationKind::ElectionSafety,
-                        format!("nodes {} and {} were both leader of term {}", other + 1, i + 1, st.term),
+                        format!(
+                            "nodes {} and {} were both leader of term {}",
+                            other + 1,
+                            i + 1,
+                            st.term
+                        ),
                     ),
                     _ => {
                         self.leaders.insert(st.term, i);
@@ -539,7 +557,9 @@ impl<'a, W: Workload> World<'a, W> {
                 }
             }
         }
-        let voted = st.vote.is_some() && st.vote != self.slots[i].vote_seen && st.vote != Some(i as u64 + 1);
+        let voted = st.vote.is_some()
+            && st.vote != self.slots[i].vote_seen
+            && st.vote != Some(i as u64 + 1);
         self.slots[i].vote_seen = st.vote;
         let power_cut = voted && self.slots[i].crash_on_vote;
         if st.commit > self.stats.max_commit {
@@ -651,16 +671,21 @@ impl<'a, W: Workload> World<'a, W> {
         }
         match self.boot(i) {
             Ok(()) => self.record(TraceKind::Restart { node: i }),
-            Err(e) => self.fail(ViolationKind::RecoveryFailed, format!("node {}: {e}", i + 1)),
+            Err(e) => self.fail(
+                ViolationKind::RecoveryFailed,
+                format!("node {}: {e}", i + 1),
+            ),
         }
     }
 
     // ----- faults ---------------------------------------------------------------------------------
 
     fn current_leader(&self) -> Option<usize> {
-        self.slots
-            .iter()
-            .position(|s| s.node.as_ref().is_some_and(|n| n.status().role == Role::Leader))
+        self.slots.iter().position(|s| {
+            s.node
+                .as_ref()
+                .is_some_and(|n| n.status().role == Role::Leader)
+        })
     }
 
     fn nemesis(&mut self) {
@@ -675,7 +700,9 @@ impl<'a, W: Workload> World<'a, W> {
                 let mut p = Partition::default();
                 match self.rng.below(4) {
                     0 => {
-                        let victim = self.current_leader().unwrap_or_else(|| self.rng.below(n as u64) as usize);
+                        let victim = self
+                            .current_leader()
+                            .unwrap_or_else(|| self.rng.below(n as u64) as usize);
                         p.groups = (0..n).map(|i| u8::from(i == victim)).collect();
                     }
                     1 => {
@@ -796,13 +823,18 @@ impl<'a, W: Workload> World<'a, W> {
         let mut think = self.rng.range(1_000, 15_000);
         match reply {
             Reply::Ok(bytes) => {
-                let Some((op, invoke, is_read)) = self.hist.get(idx).map(|h| (h.op.clone(), h.invoke, h.is_read)) else {
+                let Some((op, invoke, is_read)) = self
+                    .hist
+                    .get(idx)
+                    .map(|h| (h.op.clone(), h.invoke, h.is_read))
+                else {
                     return;
                 };
                 match self.w.response(&op, &bytes) {
                     Ok(ret) => {
                         let at = self.tick_logical();
-                        let write_after_heal = self.heal_logical.is_some_and(|hl| invoke > hl) && !is_read;
+                        let write_after_heal =
+                            self.heal_logical.is_some_and(|hl| invoke > hl) && !is_read;
                         self.write_ok_after_heal |= write_after_heal;
                         if let Some(h) = self.hist.get_mut(idx) {
                             h.complete = Some((at, ret));
@@ -810,14 +842,18 @@ impl<'a, W: Workload> World<'a, W> {
                         self.stats.ops_ok += 1;
                         self.record(TraceKind::Op(OpKind::Ok));
                     }
-                    Err(e) => self.fail(ViolationKind::Protocol, format!("reply to client {c}: {e}")),
+                    Err(e) => {
+                        self.fail(ViolationKind::Protocol, format!("reply to client {c}: {e}"))
+                    }
                 }
             }
             Reply::NotLeader(hint) => {
                 if let Some(h) = self.hist.get_mut(idx) {
                     h.dropped = true;
                 }
-                self.clients[c].leader = hint.and_then(|id| usize::try_from(id).ok()).and_then(|id| id.checked_sub(1));
+                self.clients[c].leader = hint
+                    .and_then(|id| usize::try_from(id).ok())
+                    .and_then(|id| id.checked_sub(1));
                 self.stats.ops_redirected += 1;
                 self.record(TraceKind::Op(OpKind::Redirected));
                 think = self.rng.range(3_000, 30_000);
@@ -859,7 +895,10 @@ impl<'a, W: Workload> World<'a, W> {
             match s.node.as_ref() {
                 Some(n) => applied.push((i, n.status().applied, n.state_machine().snapshot())),
                 None => {
-                    self.fail(ViolationKind::StateDivergence, format!("node {} is still down", i + 1));
+                    self.fail(
+                        ViolationKind::StateDivergence,
+                        format!("node {} is still down", i + 1),
+                    );
                     return;
                 }
             }
@@ -875,7 +914,11 @@ impl<'a, W: Workload> World<'a, W> {
                             first.1,
                             other.0 + 1,
                             other.1,
-                            if other.2 == first.2 { "equal" } else { "differ" }
+                            if other.2 == first.2 {
+                                "equal"
+                            } else {
+                                "differ"
+                            }
                         ),
                     );
                     return;
@@ -909,8 +952,13 @@ impl<'a, W: Workload> World<'a, W> {
         match report.verdict {
             Verdict::Linearizable => {}
             Verdict::Unknown => self.stats.check_unknown = true,
-            Verdict::NotLinearizable { partition, stuck, placed } => {
-                let mut detail = format!("key {partition}: placed {placed} of its operations, then stuck on:");
+            Verdict::NotLinearizable {
+                partition,
+                stuck,
+                placed,
+            } => {
+                let mut detail =
+                    format!("key {partition}: placed {placed} of its operations, then stuck on:");
                 for s in stuck {
                     detail.push_str("\n    ");
                     detail.push_str(&s);

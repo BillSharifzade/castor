@@ -68,7 +68,11 @@ impl Model for KvModel {
 
     fn partition(op: &KvOp) -> u64 {
         match *op {
-            KvOp::Get(k) | KvOp::Set(k, _) | KvOp::SetNx(k, _) | KvOp::Incr(k, _) | KvOp::Del(k) => u64::from(k),
+            KvOp::Get(k)
+            | KvOp::Set(k, _)
+            | KvOp::SetNx(k, _)
+            | KvOp::Incr(k, _)
+            | KvOp::Del(k) => u64::from(k),
         }
     }
 }
@@ -131,7 +135,14 @@ impl Workload for KvWorkload {
                 .encode()
                 .to_vec(),
             ),
-            KvOp::Incr(k, by) => Request::Write(KvCommand::Incr { key: key_bytes(k), by }.encode().to_vec()),
+            KvOp::Incr(k, by) => Request::Write(
+                KvCommand::Incr {
+                    key: key_bytes(k),
+                    by,
+                }
+                .encode()
+                .to_vec(),
+            ),
             KvOp::Del(k) => Request::Write(KvCommand::Del(vec![key_bytes(k)]).encode().to_vec()),
         }
     }

@@ -43,7 +43,10 @@ impl Disk {
         let len = pending.len();
         match self.rng.below(10) {
             0..=2 => Vec::new(),
-            3..=5 => pending.get(..self.rng.below(len as u64 + 1) as usize).unwrap_or_default().to_vec(),
+            3..=5 => pending
+                .get(..self.rng.below(len as u64 + 1) as usize)
+                .unwrap_or_default()
+                .to_vec(),
             6..=7 => {
                 // Whole 512-byte blocks reach the platter independently; the missing ones read as zeros.
                 let mut out = vec![0u8; len];
@@ -121,7 +124,11 @@ impl SimFs {
         let mut d = self.0.borrow_mut();
         let names: Vec<String> = d.files.keys().cloned().collect();
         for name in names {
-            let pending = d.files.get_mut(&name).map(|f| std::mem::take(&mut f.unsynced)).unwrap_or_default();
+            let pending = d
+                .files
+                .get_mut(&name)
+                .map(|f| std::mem::take(&mut f.unsynced))
+                .unwrap_or_default();
             if pending.is_empty() {
                 continue;
             }
@@ -157,7 +164,11 @@ impl Fs for SimFs {
             d.crashed = true;
             return Err(crashed());
         }
-        d.files.entry(name.to_owned()).or_default().unsynced.extend_from_slice(data);
+        d.files
+            .entry(name.to_owned())
+            .or_default()
+            .unsynced
+            .extend_from_slice(data);
         Ok(())
     }
 
@@ -165,7 +176,11 @@ impl Fs for SimFs {
         let mut d = self.0.borrow_mut();
         if d.hit()? {
             // The power fails in the middle of the flush.
-            let pending = d.files.get_mut(name).map(|f| std::mem::take(&mut f.unsynced)).unwrap_or_default();
+            let pending = d
+                .files
+                .get_mut(name)
+                .map(|f| std::mem::take(&mut f.unsynced))
+                .unwrap_or_default();
             let kept = d.survivors(&pending);
             if kept != pending {
                 d.torn_writes += 1;

@@ -46,5 +46,9 @@ pub trait Workload {
     /// Encode an operation as a request.
     fn request(&self, op: &<Self::Model as Model>::Op) -> Request;
     /// Decode the state machine's reply into the model's result type.
-    fn response(&self, op: &<Self::Model as Model>::Op, reply: &[u8]) -> Result<<Self::Model as Model>::Ret, String>;
+    fn response(
+        &self,
+        op: &<Self::Model as Model>::Op,
+        reply: &[u8],
+    ) -> Result<<Self::Model as Model>::Ret, String>;
 }

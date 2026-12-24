@@ -151,8 +151,7 @@ impl<F: Fs> Wal<F> {
             ..Recovered::default()
         };
         let mut pos = 0usize;
-        loop {
-            let Some(header) = raw.get(pos..pos + 8) else { break };
+        while let Some(header) = raw.get(pos..pos + 8) {
             let mut a = [0u8; 4];
             a.copy_from_slice(header.get(..4).unwrap_or_default());
             let len = u32::from_le_bytes(a);
@@ -162,11 +161,15 @@ impl<F: Fs> Wal<F> {
                 break;
             }
             let end = pos + 8 + len as usize;
-            let Some(body) = raw.get(pos + 8..end) else { break };
+            let Some(body) = raw.get(pos + 8..end) else {
+                break;
+            };
             if crc32c::crc32c_append(crc32c::crc32c(&len.to_le_bytes()), body) != crc {
                 break;
             }
-            let Some((&kind, _)) = body.split_first() else { break };
+            let Some((&kind, _)) = body.split_first() else {
+                break;
+            };
             let Ok(record) = decode_record(kind, raw.slice(pos + 9..end)) else {
                 break;
             };
@@ -183,7 +186,8 @@ impl<F: Fs> Wal<F> {
                 }
                 Record::Truncate(from) => {
                     let keep = from.saturating_sub(snap_index + 1);
-                    rec.entries.truncate(usize::try_from(keep).unwrap_or(usize::MAX));
+                    rec.entries
+                        .truncate(usize::try_from(keep).unwrap_or(usize::MAX));
                 }
             }
             pos = end;
@@ -251,7 +255,12 @@ impl<F: Fs> Wal<F> {
     }
 
     /// Persist `snapshot` and replace the log with `hs` plus `entries`, which must follow the snapshot.
-    pub fn compact(&mut self, snapshot: &Snapshot, hs: HardState, entries: &[Entry]) -> io::Result<()> {
+    pub fn compact(
+        &mut self,
+        snapshot: &Snapshot,
+        hs: HardState,
+        entries: &[Entry],
+    ) -> io::Result<()> {
         self.fs.write_atomic(SNAP, &encode_snapshot(snapshot))?;
         let mut fresh = Vec::new();
         put_record(&mut fresh, K_HARD_STATE, &encode_hard_state(hs));
@@ -284,7 +293,10 @@ mod tests {
             Ok(self.0.get(name).cloned())
         }
         fn append(&mut self, name: &str, data: &[u8]) -> io::Result<()> {
-            self.0.entry(name.to_owned()).or_default().extend_from_slice(data);
+            self.0
+                .entry(name.to_owned())
+                .or_default()
+                .extend_from_slice(data);
             Ok(())
         }
         fn sync(&mut self, _: &str) -> io::Result<()> {
@@ -314,14 +326,23 @@ mod tests {
     fn roundtrip_with_truncate() {
         let (mut w, rec) = Wal::open(Mem::default()).unwrap();
         assert!(rec.entries.is_empty());
-        w.put_hard_state(HardState { term: 2, vote: Some(3) });
+        w.put_hard_state(HardState {
+            term: 2,
+            vote: Some(3),
+        });
         w.put_entries(&[entry(1, 1, "a"), entry(1, 2, "b"), entry(1, 3, "c")]);
         w.put_truncate(2);
         w.put_entries(&[entry(2, 2, "x")]);
         assert!(w.sync().unwrap());
         assert!(!w.sync().unwrap());
         let (_, rec) = Wal::open(w.into_fs()).unwrap();
-        assert_eq!(rec.hard_state, HardState { term: 2, vote: Some(3) });
+        assert_eq!(
+            rec.hard_state,
+            HardState {
+                term: 2,
+                vote: Some(3)
+            }
+        );
         assert_eq!(rec.entries, vec![entry(1, 1, "a"), entry(2, 2, "x")]);
         assert_eq!(rec.discarded_bytes, 0);
     }
@@ -329,8 +350,15 @@ mod tests {
     #[test]
     fn every_torn_prefix_recovers_a_prefix_of_the_records() {
         let (mut w, _) = Wal::open(Mem::default()).unwrap();
-        w.put_hard_state(HardState { term: 1, vote: Some(1) });
-        w.put_entries(&[entry(1, 1, "alpha"), entry(1, 2, "beta"), entry(1, 3, "gamma")]);
+        w.put_hard_state(HardState {
+            term: 1,
+            vote: Some(1),
+        });
+        w.put_entries(&[
+            entry(1, 1, "alpha"),
+            entry(1, 2, "beta"),
+            entry(1, 3, "gamma"),
+        ]);
         w.sync().unwrap();
         let full = w.into_fs().0.remove(WAL).unwrap();
         let mut last = 0;
@@ -338,7 +366,10 @@ mod tests {
             let mut m = Mem::default();
             m.0.insert(WAL.into(), full[..cut].to_vec());
             let (_, rec) = Wal::open(m).unwrap();
-            assert!(rec.entries.len() >= last, "recovery must be monotone in the prefix");
+            assert!(
+                rec.entries.len() >= last,
+                "recovery must be monotone in the prefix"
+            );
             last = rec.entries.len();
             assert!(rec.discarded_bytes as usize <= cut);
         }
@@ -379,7 +410,15 @@ mod tests {
             term: 1,
             data: Bytes::from_static(b"state"),
         };
-        w.compact(&snap, HardState { term: 1, vote: None }, &[entry(1, 3, "c")]).unwrap();
+        w.compact(
+            &snap,
+            HardState {
+                term: 1,
+                vote: None,
+            },
+            &[entry(1, 3, "c")],
+        )
+        .unwrap();
         let (_, rec) = Wal::open(w.into_fs()).unwrap();
         assert_eq!(rec.snapshot, Some(snap));
         assert_eq!(rec.entries, vec![entry(1, 3, "c")]);

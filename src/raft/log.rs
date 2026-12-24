@@ -41,7 +41,9 @@ impl RaftLog {
             return Some(self.snap_term);
         }
         let offset = index.checked_sub(self.snap_index + 1)?;
-        self.entries.get(usize::try_from(offset).ok()?).map(|e| e.term)
+        self.entries
+            .get(usize::try_from(offset).ok()?)
+            .map(|e| e.term)
     }
 
     /// Entries from `from` (inclusive), at most `max_bytes` of payload but always at least one if any exist.
@@ -88,13 +90,16 @@ impl RaftLog {
 
     pub(crate) fn truncate_from(&mut self, index: Index) {
         if let Some(offset) = index.checked_sub(self.snap_index + 1) {
-            self.entries.truncate(usize::try_from(offset).unwrap_or(usize::MAX));
+            self.entries
+                .truncate(usize::try_from(offset).unwrap_or(usize::MAX));
         }
     }
 
     pub(crate) fn compact_to(&mut self, index: Index, term: Term) {
         let drop = index.saturating_sub(self.snap_index);
-        let drop = usize::try_from(drop).unwrap_or(usize::MAX).min(self.entries.len());
+        let drop = usize::try_from(drop)
+            .unwrap_or(usize::MAX)
+            .min(self.entries.len());
         self.entries.drain(..drop);
         self.snap_index = index;
         self.snap_term = term;

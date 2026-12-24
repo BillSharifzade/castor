@@ -128,7 +128,10 @@ pub fn encode_message(m: &Message) -> Bytes {
     out.put_u64_le(m.to);
     out.put_u64_le(m.term);
     match &m.body {
-        Body::PreVote { last_index, last_term } => {
+        Body::PreVote {
+            last_index,
+            last_term,
+        } => {
             out.put_u8(T_PREVOTE);
             out.put_u64_le(*last_index);
             out.put_u64_le(*last_term);
@@ -137,7 +140,10 @@ pub fn encode_message(m: &Message) -> Bytes {
             out.put_u8(T_PREVOTE_RESP);
             out.put_u8(u8::from(*granted));
         }
-        Body::Vote { last_index, last_term } => {
+        Body::Vote {
+            last_index,
+            last_term,
+        } => {
             out.put_u8(T_VOTE);
             out.put_u64_le(*last_index);
             out.put_u64_le(*last_term);
@@ -243,7 +249,12 @@ pub fn decode_message(buf: Bytes) -> Result<Message, DecodeError> {
         _ => return Err(DecodeError("unknown message tag")),
     };
     r.finish()?;
-    Ok(Message { from, to, term, body })
+    Ok(Message {
+        from,
+        to,
+        term,
+        body,
+    })
 }
 
 #[cfg(test)]
@@ -253,18 +264,29 @@ mod tests {
     use super::*;
 
     fn arb_entry() -> impl Strategy<Value = Entry> {
-        (any::<u64>(), any::<u64>(), proptest::collection::vec(any::<u8>(), 0..64)).prop_map(|(term, index, d)| Entry {
-            term,
-            index,
-            data: Bytes::from(d),
-        })
+        (
+            any::<u64>(),
+            any::<u64>(),
+            proptest::collection::vec(any::<u8>(), 0..64),
+        )
+            .prop_map(|(term, index, d)| Entry {
+                term,
+                index,
+                data: Bytes::from(d),
+            })
     }
 
     fn arb_body() -> impl Strategy<Value = Body> {
         prop_oneof![
-            (any::<u64>(), any::<u64>()).prop_map(|(last_index, last_term)| Body::PreVote { last_index, last_term }),
+            (any::<u64>(), any::<u64>()).prop_map(|(last_index, last_term)| Body::PreVote {
+                last_index,
+                last_term
+            }),
             any::<bool>().prop_map(|granted| Body::PreVoteResp { granted }),
-            (any::<u64>(), any::<u64>()).prop_map(|(last_index, last_term)| Body::Vote { last_index, last_term }),
+            (any::<u64>(), any::<u64>()).prop_map(|(last_index, last_term)| Body::Vote {
+                last_index,
+                last_term
+            }),
             any::<bool>().prop_map(|granted| Body::VoteResp { granted }),
             (
                 any::<u64>(),
@@ -273,31 +295,39 @@ mod tests {
                 proptest::collection::vec(arb_entry(), 0..8),
                 any::<u64>()
             )
-                .prop_map(|(prev_index, prev_term, commit, entries, seq)| Body::Append {
-                    prev_index,
-                    prev_term,
-                    commit,
-                    entries,
-                    seq
+                .prop_map(|(prev_index, prev_term, commit, entries, seq)| {
+                    Body::Append {
+                        prev_index,
+                        prev_term,
+                        commit,
+                        entries,
+                        seq,
+                    }
                 }),
-            (any::<bool>(), any::<u64>(), any::<u64>(), any::<u64>()).prop_map(|(success, match_index, hint, seq)| {
-                Body::AppendResp {
-                    success,
-                    match_index,
-                    hint,
-                    seq,
+            (any::<bool>(), any::<u64>(), any::<u64>(), any::<u64>()).prop_map(
+                |(success, match_index, hint, seq)| {
+                    Body::AppendResp {
+                        success,
+                        match_index,
+                        hint,
+                        seq,
+                    }
                 }
-            }),
-            (any::<u64>(), any::<u64>(), proptest::collection::vec(any::<u8>(), 0..64), any::<u64>()).prop_map(
-                |(index, term, d, seq)| Body::Snapshot {
+            ),
+            (
+                any::<u64>(),
+                any::<u64>(),
+                proptest::collection::vec(any::<u8>(), 0..64),
+                any::<u64>()
+            )
+                .prop_map(|(index, term, d, seq)| Body::Snapshot {
                     snapshot: Snapshot {
                         index,
                         term,
                         data: Bytes::from(d)
                     },
                     seq
-                }
-            ),
+                }),
         ]
     }
 

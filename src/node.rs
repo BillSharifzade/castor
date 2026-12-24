@@ -11,7 +11,9 @@ use std::io;
 use bytes::Bytes;
 
 use crate::fs::Fs;
-use crate::raft::{self, Entry, Index, Message, NodeId, Raft, ReadState, Role, Snapshot, Status, StorageOp, Term};
+use crate::raft::{
+    self, Entry, Index, Message, NodeId, Raft, ReadState, Role, Snapshot, Status, StorageOp, Term,
+};
 use crate::sm::StateMachine;
 use crate::wal::Wal;
 
@@ -119,8 +121,9 @@ fn invalid(e: impl std::fmt::Display) -> io::Error {
 }
 
 fn fnv(data: &[u8]) -> u64 {
-    data.iter()
-        .fold(0xcbf2_9ce4_8422_2325, |h, &b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3))
+    data.iter().fold(0xcbf2_9ce4_8422_2325, |h, &b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    })
 }
 
 impl<S: StateMachine, F: Fs> Node<S, F> {
@@ -131,7 +134,8 @@ impl<S: StateMachine, F: Fs> Node<S, F> {
             sm.restore(&s.data).map_err(invalid)?;
         }
         let applied = rec.snapshot.as_ref().map_or(0, |s| s.index);
-        let raft = Raft::new(cfg.raft.clone(), rec.hard_state, rec.snapshot, rec.entries).map_err(invalid)?;
+        let raft = Raft::new(cfg.raft.clone(), rec.hard_state, rec.snapshot, rec.entries)
+            .map_err(invalid)?;
         Ok(Node {
             cfg,
             raft,
@@ -151,6 +155,11 @@ impl<S: StateMachine, F: Fs> Node<S, F> {
                 ..Stats::default()
             },
         })
+    }
+
+    /// This node's id.
+    pub fn id(&self) -> NodeId {
+        self.raft.id()
     }
 
     /// Current Raft status.
@@ -213,14 +222,15 @@ impl<S: StateMachine, F: Fs> Node<S, F> {
         // Defect: acknowledge first, fsync only on every eighth flush.
         let defer = self.cfg.raft.has_bug(crate::bugs::Bug::AckBeforeFsync) && {
             self.deferred_flushes += 1;
-            self.deferred_flushes % 8 != 0
+            !self.deferred_flushes.is_multiple_of(8)
         };
         loop {
             if !self.read_batch.is_empty() {
                 let id = self.next_read_id;
                 self.next_read_id += 1;
                 self.waiting_count += self.read_batch.len();
-                self.waiting.insert(id, std::mem::take(&mut self.read_batch));
+                self.waiting
+                    .insert(id, std::mem::take(&mut self.read_batch));
                 self.raft.read_index(id);
             }
             if !self.raft.has_ready() {
@@ -287,7 +297,11 @@ impl<S: StateMachine, F: Fs> Node<S, F> {
                 let reply = self.sm.apply(&e.data);
                 self.stats.applied_commands += 1;
                 if let Some((term, token)) = self.pending.remove(&e.index) {
-                    let r = if term == e.term { Reply::Ok(reply) } else { Reply::Unknown };
+                    let r = if term == e.term {
+                        Reply::Ok(reply)
+                    } else {
+                        Reply::Unknown
+                    };
                     self.out.replies.push((token, r));
                 }
             }
@@ -319,14 +333,18 @@ impl<S: StateMachine, F: Fs> Node<S, F> {
     }
 
     fn maybe_snapshot(&mut self) -> io::Result<()> {
-        let since = self.applied.saturating_sub(self.raft.status().snapshot_index);
+        let since = self
+            .applied
+            .saturating_sub(self.raft.status().snapshot_index);
         if since < self.cfg.snapshot_threshold {
             return Ok(());
         }
-        self.raft.compact(self.applied, Bytes::from(self.sm.snapshot()));
+        self.raft
+            .compact(self.applied, Bytes::from(self.sm.snapshot()));
         let snap: Option<Snapshot> = self.raft.snapshot().cloned();
         if let Some(snap) = snap {
-            self.wal.compact(&snap, self.raft.hard_state(), &self.raft.log_entries())?;
+            self.wal
+                .compact(&snap, self.raft.hard_state(), &self.raft.log_entries())?;
             self.stats.snapshots += 1;
         }
         Ok(())

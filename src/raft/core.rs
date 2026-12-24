@@ -4,8 +4,8 @@ use bytes::Bytes;
 
 use super::log::RaftLog;
 use super::types::{
-    Body, ConfigError, Entry, HardState, Index, Message, NodeId, NotLeader, ReadState, Ready, Role, Snapshot,
-    StorageOp, Term,
+    Body, ConfigError, Entry, HardState, Index, Message, NodeId, NotLeader, ReadState, Ready, Role,
+    Snapshot, StorageOp, Term,
 };
 #[cfg(feature = "bugs")]
 use crate::bugs::Bug;
@@ -70,7 +70,9 @@ impl Config {
             return Err(ConfigError("duplicate voter"));
         }
         if self.heartbeat_ticks == 0 || self.election_ticks < self.heartbeat_ticks * 2 {
-            return Err(ConfigError("election_ticks must be at least twice heartbeat_ticks"));
+            return Err(ConfigError(
+                "election_ticks must be at least twice heartbeat_ticks",
+            ));
         }
         if self.max_append_bytes == 0 {
             return Err(ConfigError("max_append_bytes must be positive"));
@@ -193,7 +195,12 @@ impl Raft {
                 return Err(ConfigError("recovered entries are not contiguous"));
             }
         }
-        let peers = cfg.voters.iter().copied().filter(|&v| v != cfg.id).collect();
+        let peers = cfg
+            .voters
+            .iter()
+            .copied()
+            .filter(|&v| v != cfg.id)
+            .collect();
         Ok(Raft {
             peers,
             cfg,
@@ -311,7 +318,9 @@ impl Raft {
     /// with the same index and term shows up in [`Ready::committed`].
     pub fn propose(&mut self, data: Bytes) -> Result<(Index, Term), NotLeader> {
         if self.role != Role::Leader {
-            return Err(NotLeader { leader: self.leader });
+            return Err(NotLeader {
+                leader: self.leader,
+            });
         }
         Ok(self.append_own(data))
     }
@@ -324,7 +333,10 @@ impl Raft {
             return;
         }
         if self.cfg.has_bug(crate::bugs::Bug::StaleRead) {
-            self.ready.reads.push(ReadState { id, index: self.commit });
+            self.ready.reads.push(ReadState {
+                id,
+                index: self.commit,
+            });
             return;
         }
         if self.commit < self.noop_index {
@@ -343,7 +355,9 @@ impl Raft {
         if m.term > self.hs.term {
             match &m.body {
                 Body::PreVote { .. } | Body::PreVoteResp { granted: true } => {}
-                Body::Append { .. } | Body::Snapshot { .. } => self.become_follower(m.term, Some(m.from)),
+                Body::Append { .. } | Body::Snapshot { .. } => {
+                    self.become_follower(m.term, Some(m.from))
+                }
                 _ => self.become_follower(m.term, None),
             }
         } else if m.term < self.hs.term {
@@ -363,11 +377,19 @@ impl Raft {
             }
             return;
         }
-        let Message { from, term, body, .. } = m;
+        let Message {
+            from, term, body, ..
+        } = m;
         match body {
-            Body::PreVote { last_index, last_term } => self.on_pre_vote(from, term, last_index, last_term),
+            Body::PreVote {
+                last_index,
+                last_term,
+            } => self.on_pre_vote(from, term, last_index, last_term),
             Body::PreVoteResp { granted } => self.on_pre_vote_resp(from, term, granted),
-            Body::Vote { last_index, last_term } => self.on_vote(from, last_index, last_term),
+            Body::Vote {
+                last_index,
+                last_term,
+            } => self.on_vote(from, last_index, last_term),
             Body::VoteResp { granted } => self.on_vote_resp(from, granted),
             Body::Append {
                 prev_index,
@@ -420,10 +442,7 @@ impl Raft {
 
     /// Whether [`Raft::take_ready`] would return something.
     pub fn has_ready(&self) -> bool {
-        self.need_broadcast
-            || self.hs_dirty
-            || self.applied < self.commit
-            || !self.ready.is_empty()
+        self.need_broadcast || self.hs_dirty || self.applied < self.commit || !self.ready.is_empty()
     }
 
     fn persisted_hard_state(&self) -> HardState {
@@ -480,7 +499,14 @@ impl Raft {
         let (last_index, last_term) = (self.log.last_index(), self.log.last_term());
         let proposed = self.hs.term + 1;
         for p in self.peers.clone() {
-            self.send(p, proposed, Body::PreVote { last_index, last_term });
+            self.send(
+                p,
+                proposed,
+                Body::PreVote {
+                    last_index,
+                    last_term,
+                },
+            );
         }
     }
 
@@ -499,7 +525,14 @@ impl Raft {
         }
         let (last_index, last_term) = (self.log.last_index(), self.log.last_term());
         for p in self.peers.clone() {
-            self.send(p, self.hs.term, Body::Vote { last_index, last_term });
+            self.send(
+                p,
+                self.hs.term,
+                Body::Vote {
+                    last_index,
+                    last_term,
+                },
+            );
         }
     }
 
@@ -510,7 +543,11 @@ impl Raft {
         self.election_elapsed = 0;
         self.heartbeat_elapsed = 0;
         let next = self.log.last_index() + 1;
-        self.progress = self.peers.iter().map(|&p| (p, Progress::new(next))).collect();
+        self.progress = self
+            .peers
+            .iter()
+            .map(|&p| (p, Progress::new(next)))
+            .collect();
         self.pending_reads.clear();
         self.deferred_reads.clear();
         let (noop, _) = self.append_own(Bytes::new());
@@ -534,16 +571,20 @@ impl Raft {
     // ----- elections ------------------------------------------------------------------------------
 
     fn log_is_up_to_date(&self, last_index: Index, last_term: Term) -> bool {
-        last_term > self.log.last_term() || (last_term == self.log.last_term() && last_index >= self.log.last_index())
+        last_term > self.log.last_term()
+            || (last_term == self.log.last_term() && last_index >= self.log.last_index())
     }
 
     /// A node that heard from a live leader recently refuses to help elect someone else.
     fn has_leader_lease(&self) -> bool {
-        self.role == Role::Leader || (self.leader.is_some() && self.election_elapsed < self.cfg.election_ticks)
+        self.role == Role::Leader
+            || (self.leader.is_some() && self.election_elapsed < self.cfg.election_ticks)
     }
 
     fn on_pre_vote(&mut self, from: NodeId, proposed: Term, last_index: Index, last_term: Term) {
-        let grant = proposed > self.hs.term && self.log_is_up_to_date(last_index, last_term) && !self.has_leader_lease();
+        let grant = proposed > self.hs.term
+            && self.log_is_up_to_date(last_index, last_term)
+            && !self.has_leader_lease();
         let term = if grant { proposed } else { self.hs.term };
         self.send(from, term, Body::PreVoteResp { granted: grant });
     }
@@ -628,14 +669,17 @@ impl Raft {
         }
         let term = self.hs.term;
         for (i, e) in entries.iter().enumerate() {
-            if prev_index.checked_add(1 + i as u64) != Some(e.index) || e.term > term || e.term == 0 {
+            if prev_index.checked_add(1 + i as u64) != Some(e.index) || e.term > term || e.term == 0
+            {
                 return;
             }
         }
         let snap = self.log.snap_index();
         if prev_index < snap {
             // The part below our snapshot is committed and therefore identical.
-            let skip = usize::try_from(snap - prev_index).unwrap_or(usize::MAX).min(entries.len());
+            let skip = usize::try_from(snap - prev_index)
+                .unwrap_or(usize::MAX)
+                .min(entries.len());
             entries.drain(..skip);
             prev_index = snap;
             prev_term = self.log.snap_term();
@@ -678,7 +722,9 @@ impl Raft {
                     continue;
                 }
                 self.log.truncate_from(e.index);
-                self.ready.storage.push(StorageOp::Truncate { from: e.index });
+                self.ready
+                    .storage
+                    .push(StorageOp::Truncate { from: e.index });
             }
             fresh.push(e);
         }
@@ -717,7 +763,9 @@ impl Raft {
             self.commit = index;
             self.applied = index;
             self.snapshot = Some(snapshot.clone());
-            self.ready.storage.push(StorageOp::InstallSnapshot(snapshot));
+            self.ready
+                .storage
+                .push(StorageOp::InstallSnapshot(snapshot));
             index
         };
         self.send(
@@ -734,7 +782,14 @@ impl Raft {
 
     // ----- replication: leader side ---------------------------------------------------------------
 
-    fn on_append_resp(&mut self, from: NodeId, success: bool, match_index: Index, hint: Index, seq: u64) {
+    fn on_append_resp(
+        &mut self,
+        from: NodeId,
+        success: bool,
+        match_index: Index,
+        hint: Index,
+        seq: u64,
+    ) {
         if self.role != Role::Leader {
             return;
         }
@@ -771,9 +826,10 @@ impl Raft {
 
     fn snapshot_cooled_down(&self, to: NodeId) -> bool {
         let cooldown = self.cfg.heartbeat_ticks * 5;
-        self.progress
-            .get(&to)
-            .is_none_or(|p| p.snapshot_sent_at.is_none_or(|at| self.now.saturating_sub(at) >= cooldown))
+        self.progress.get(&to).is_none_or(|p| {
+            p.snapshot_sent_at
+                .is_none_or(|at| self.now.saturating_sub(at) >= cooldown)
+        })
     }
 
     fn broadcast_append(&mut self, force: bool) {
@@ -882,7 +938,10 @@ impl Raft {
 
     fn start_read(&mut self, id: u64) {
         if self.peers.is_empty() {
-            self.ready.reads.push(ReadState { id, index: self.commit });
+            self.ready.reads.push(ReadState {
+                id,
+                index: self.commit,
+            });
             return;
         }
         self.read_seq += 1;
@@ -899,11 +958,18 @@ impl Raft {
         let quorum = self.quorum();
         let mut done = 0;
         for r in &self.pending_reads {
-            let acks = 1 + self.progress.values().filter(|p| p.acked_seq >= r.seq).count();
+            let acks = 1 + self
+                .progress
+                .values()
+                .filter(|p| p.acked_seq >= r.seq)
+                .count();
             if acks < quorum {
                 break;
             }
-            self.ready.reads.push(ReadState { id: r.id, index: r.index });
+            self.ready.reads.push(ReadState {
+                id: r.id,
+                index: r.index,
+            });
             done += 1;
         }
         self.pending_reads.drain(..done);

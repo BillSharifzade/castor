@@ -284,7 +284,10 @@ impl KvReply {
 /// Strict integer parsing, as Redis does: optional `-`, digits, no leading zeros, no spaces.
 fn parse_int(b: &[u8]) -> Option<i64> {
     let digits = b.strip_prefix(b"-").unwrap_or(b);
-    if digits.is_empty() || (digits.len() > 1 && digits.first() == Some(&b'0')) || !digits.iter().all(u8::is_ascii_digit) {
+    if digits.is_empty()
+        || (digits.len() > 1 && digits.first() == Some(&b'0'))
+        || !digits.iter().all(u8::is_ascii_digit)
+    {
         return None;
     }
     if b == b"-0" {
@@ -332,7 +335,10 @@ impl KvStore {
                 KvReply::Ok
             }
             KvCommand::Del(keys) => {
-                let removed = keys.iter().filter(|k| self.map.remove(*k).is_some()).count();
+                let removed = keys
+                    .iter()
+                    .filter(|k| self.map.remove(*k).is_some())
+                    .count();
                 KvReply::Int(removed as i64)
             }
             KvCommand::Incr { key, by } => {
@@ -361,9 +367,16 @@ impl KvStore {
     /// Execute a read.
     pub fn run_query(&self, q: &KvQuery) -> KvReply {
         match q {
-            KvQuery::Get(k) => self.map.get(k).map_or(KvReply::Nil, |v| KvReply::Bulk(v.clone())),
-            KvQuery::MGet(keys) => KvReply::Array(keys.iter().map(|k| self.map.get(k).cloned()).collect()),
-            KvQuery::Exists(keys) => KvReply::Int(keys.iter().filter(|k| self.map.contains_key(*k)).count() as i64),
+            KvQuery::Get(k) => self
+                .map
+                .get(k)
+                .map_or(KvReply::Nil, |v| KvReply::Bulk(v.clone())),
+            KvQuery::MGet(keys) => {
+                KvReply::Array(keys.iter().map(|k| self.map.get(k).cloned()).collect())
+            }
+            KvQuery::Exists(keys) => {
+                KvReply::Int(keys.iter().filter(|k| self.map.contains_key(*k)).count() as i64)
+            }
             KvQuery::DbSize => KvReply::Int(self.map.len() as i64),
         }
     }
@@ -432,10 +445,22 @@ mod tests {
     #[test]
     fn set_conditions() {
         let mut s = KvStore::new();
-        assert_eq!(s.apply_command(set("a", "1", SetCond::IfPresent)), KvReply::Nil);
-        assert_eq!(s.apply_command(set("a", "1", SetCond::IfAbsent)), KvReply::Ok);
-        assert_eq!(s.apply_command(set("a", "2", SetCond::IfAbsent)), KvReply::Nil);
-        assert_eq!(s.apply_command(set("a", "3", SetCond::IfPresent)), KvReply::Ok);
+        assert_eq!(
+            s.apply_command(set("a", "1", SetCond::IfPresent)),
+            KvReply::Nil
+        );
+        assert_eq!(
+            s.apply_command(set("a", "1", SetCond::IfAbsent)),
+            KvReply::Ok
+        );
+        assert_eq!(
+            s.apply_command(set("a", "2", SetCond::IfAbsent)),
+            KvReply::Nil
+        );
+        assert_eq!(
+            s.apply_command(set("a", "3", SetCond::IfPresent)),
+            KvReply::Ok
+        );
         assert_eq!(s.run_query(&KvQuery::Get(b("a"))), KvReply::Bulk(b("3")));
     }
 
@@ -459,20 +484,32 @@ mod tests {
     fn del_exists_mget_counting() {
         let mut s = KvStore::new();
         s.apply_command(KvCommand::MSet(vec![(b("a"), b("1")), (b("b"), b("2"))]));
-        assert_eq!(s.run_query(&KvQuery::Exists(vec![b("a"), b("a"), b("z")])), KvReply::Int(2));
+        assert_eq!(
+            s.run_query(&KvQuery::Exists(vec![b("a"), b("a"), b("z")])),
+            KvReply::Int(2)
+        );
         assert_eq!(
             s.run_query(&KvQuery::MGet(vec![b("a"), b("z")])),
             KvReply::Array(vec![Some(b("1")), None])
         );
-        assert_eq!(s.apply_command(KvCommand::Del(vec![b("a"), b("a"), b("z")])), KvReply::Int(1));
+        assert_eq!(
+            s.apply_command(KvCommand::Del(vec![b("a"), b("a"), b("z")])),
+            KvReply::Int(1)
+        );
         assert_eq!(s.run_query(&KvQuery::DbSize), KvReply::Int(1));
     }
 
     #[test]
     fn malformed_bytes_give_an_error_reply_not_a_panic() {
         let mut s = KvStore::new();
-        assert!(matches!(KvReply::decode(&s.apply(&[0xff, 1, 2])), Ok(KvReply::Error(_))));
-        assert!(matches!(KvReply::decode(&s.query(&[])), Ok(KvReply::Error(_))));
+        assert!(matches!(
+            KvReply::decode(&s.apply(&[0xff, 1, 2])),
+            Ok(KvReply::Error(_))
+        ));
+        assert!(matches!(
+            KvReply::decode(&s.query(&[])),
+            Ok(KvReply::Error(_))
+        ));
     }
 
     #[test]

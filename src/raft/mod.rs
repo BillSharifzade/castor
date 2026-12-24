@@ -18,3 +18,6 @@ mod types;
 
 pub use self::core::{Config, Raft, Status};
 pub use self::types::*;
+
+#[cfg(test)]
+mod tests;

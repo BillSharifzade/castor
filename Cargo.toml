@@ -1,0 +1,59 @@
+[package]
+name = "castor"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98"
+description = "A replicated key-value store that speaks RESP, built on Raft, with a deterministic simulator and linearizability checker"
+license = "MIT OR Apache-2.0"
+readme = "README.md"
+keywords = ["raft", "consensus", "redis", "simulation", "linearizability"]
+categories = ["database-implementations", "simulation"]
+default-run = "castor"
+
+[lib]
+name = "castor"
+path = "src/lib.rs"
+
+[[bin]]
+name = "castor"
+path = "src/main.rs"
+
+[features]
+default = []
+# Deliberately broken variants of the protocol, used to prove that the simulator
+# finds real bugs. Never enable in a deployment.
+bugs = []
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_debug_implementations = "warn"
+unreachable_pub = "warn"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+dbg_macro = "deny"
+todo = "deny"
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.test]
+debug = "line-tables-only"
+opt-level = 1
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+
+[dependencies]
+bytes = "1.12.2"
+crc32c = "0.6.9"
+getrandom = "0.4.4"
+hmac = "0.13.0"
+sha2 = "0.11.3"
+tokio = { version = "1.55.0", default-features = false, features = ["rt-multi-thread", "net", "io-util", "sync", "time", "macros", "signal"] }
+
+[dev-dependencies]
+proptest = "1.12.0"

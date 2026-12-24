@@ -1,0 +1,13 @@
+//! Castor: a replicated key-value store that speaks RESP, a Raft implementation with no
+//! I/O inside, and a deterministic simulator that tries to break both.
+
+pub mod bugs;
+pub mod codec;
+pub mod fs;
+pub mod kv;
+pub mod node;
+pub mod raft;
+pub mod sm;
+pub mod wal;
+
+pub use sm::StateMachine;

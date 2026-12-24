@@ -108,6 +108,7 @@ pub struct Node<S: StateMachine, F: Fs> {
     waiting: BTreeMap<u64, Vec<(Token, Vec<u8>)>>,
     waiting_count: usize,
     next_read_id: u64,
+    deferred_flushes: u64,
     ready_reads: VecDeque<ReadState>,
     out: Output,
     stats: Stats,
@@ -142,6 +143,7 @@ impl<S: StateMachine, F: Fs> Node<S, F> {
             waiting: BTreeMap::new(),
             waiting_count: 0,
             next_read_id: 1,
+            deferred_flushes: 0,
             ready_reads: VecDeque::new(),
             out: Output::default(),
             stats: Stats {
@@ -208,11 +210,11 @@ impl<S: StateMachine, F: Fs> Node<S, F> {
     ///
     /// An error means the disk failed; the node must not be used afterwards.
     pub fn flush(&mut self) -> io::Result<Output> {
-        let defer = self.cfg.raft.has_bug(crate::bugs::Bug::AckBeforeFsync);
-        if defer && self.wal.is_dirty() {
-            self.wal.sync()?;
-            self.stats.syncs += 1;
-        }
+        // Defect: acknowledge first, fsync only on every eighth flush.
+        let defer = self.cfg.raft.has_bug(crate::bugs::Bug::AckBeforeFsync) && {
+            self.deferred_flushes += 1;
+            self.deferred_flushes % 8 != 0
+        };
         loop {
             if !self.read_batch.is_empty() {
                 let id = self.next_read_id;

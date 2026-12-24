@@ -17,16 +17,19 @@ pub enum Bug {
     StaleRead,
     /// A follower keeps conflicting entries instead of replacing them with the leader's.
     NoTruncate,
+    /// An off-by-one in the quorum count: one replica fewer than a majority commits.
+    ShortQuorum,
 }
 
 impl Bug {
     /// Every variant.
-    pub const ALL: [Bug; 5] = [
+    pub const ALL: [Bug; 6] = [
         Bug::ForgetVote,
         Bug::CommitOldTerm,
         Bug::AckBeforeFsync,
         Bug::StaleRead,
         Bug::NoTruncate,
+        Bug::ShortQuorum,
     ];
 
     /// Command-line name.
@@ -37,6 +40,7 @@ impl Bug {
             Bug::AckBeforeFsync => "ack-before-fsync",
             Bug::StaleRead => "stale-read",
             Bug::NoTruncate => "no-truncate",
+            Bug::ShortQuorum => "short-quorum",
         }
     }
 

@@ -38,6 +38,8 @@ pub struct SimConfig {
     pub fsync_us: (u64, u64),
     /// Entries between snapshots.
     pub snapshot_threshold: u64,
+    /// Payload bytes per replication message; small values make catch-up take several messages.
+    pub max_append_bytes: usize,
     /// How long a client waits for an answer.
     pub client_timeout_us: u64,
     /// Whether to inject faults at all.
@@ -52,14 +54,15 @@ impl SimConfig {
     /// A configuration derived from the seed, so different seeds explore different shapes.
     pub fn from_seed(seed: u64) -> SimConfig {
         let mut r = Rng::new(seed ^ 0x5eed);
+        let fast = r.chance(350);
         SimConfig {
             nodes: if r.chance(600) { 3 } else { 5 },
             clients: r.range(4, 8) as usize,
             fault_us: 12_000_000,
             settle_us: 8_000_000,
             tick_us: 10_000,
-            election_ticks: 10,
-            heartbeat_ticks: 3,
+            election_ticks: if fast { 4 } else { 10 },
+            heartbeat_ticks: if fast { 1 } else { 3 },
             net: NetConfig {
                 min_latency: 300,
                 max_latency: r.range(2_000, 8_000),
@@ -69,6 +72,7 @@ impl SimConfig {
             },
             fsync_us: (500, r.range(2_000, 6_000)),
             snapshot_threshold: r.range(8, 60),
+            max_append_bytes: [200, 800, 256 * 1024][r.below(3) as usize],
             client_timeout_us: 600_000,
             faults: true,
             record_trace: false,
@@ -239,6 +243,8 @@ struct Slot<S: StateMachine> {
     epoch: u64,
     seen: (Role, Term),
     torn_seen: u64,
+    vote_seen: Option<NodeId>,
+    crash_on_vote: bool,
 }
 
 struct Hist<Op, Ret> {
@@ -294,6 +300,8 @@ impl<'a, W: Workload> World<'a, W> {
                 epoch: 0,
                 seen: (Role::Follower, 0),
                 torn_seen: 0,
+                vote_seen: None,
+                crash_on_vote: false,
             });
         }
         let mut world = World {
@@ -355,6 +363,7 @@ impl<'a, W: Workload> World<'a, W> {
         let mut rc = raft::Config::new(i as u64 + 1, voters);
         rc.election_ticks = self.cfg.election_ticks;
         rc.heartbeat_ticks = self.cfg.heartbeat_ticks;
+        rc.max_append_bytes = self.cfg.max_append_bytes;
         #[cfg(feature = "bugs")]
         {
             rc.bug = self.cfg.bug;
@@ -371,6 +380,7 @@ impl<'a, W: Workload> World<'a, W> {
         let node = Node::open(cfg, self.w.new_sm(), fs).map_err(|e| e.to_string())?;
         let st = node.status();
         self.slots[i].seen = (st.role, st.term);
+        self.slots[i].vote_seen = st.vote;
         self.slots[i].node = Some(node);
         Ok(())
     }
@@ -529,6 +539,9 @@ impl<'a, W: Workload> World<'a, W> {
                 }
             }
         }
+        let voted = st.vote.is_some() && st.vote != self.slots[i].vote_seen && st.vote != Some(i as u64 + 1);
+        self.slots[i].vote_seen = st.vote;
+        let power_cut = voted && self.slots[i].crash_on_vote;
         if st.commit > self.stats.max_commit {
             self.stats.max_commit = st.commit;
             self.record(TraceKind::Commit { index: st.commit });
@@ -550,6 +563,15 @@ impl<'a, W: Workload> World<'a, W> {
                     self.applied.insert(a.index, (a.term, a.hash));
                 }
             }
+        }
+        if power_cut {
+            // The vote is durable and the answer gets out, then the power fails.
+            self.slots[i].crash_on_vote = false;
+            for m in &out.messages {
+                self.send(i, m);
+            }
+            self.crash(i);
+            return;
         }
         if out.messages.is_empty() && out.replies.is_empty() {
             return;
@@ -615,7 +637,11 @@ impl<'a, W: Workload> World<'a, W> {
         self.stats.snapshots += snapshots;
         self.stats.crashes += 1;
         self.record(TraceKind::Crash { node: i, torn });
-        let delay = self.rng.range(100_000, 1_500_000);
+        let delay = if self.rng.chance(350) {
+            self.rng.range(500, 8_000)
+        } else {
+            self.rng.range(30_000, 1_200_000)
+        };
         self.push(self.now + delay, Ev::Restart(i));
     }
 
@@ -645,7 +671,7 @@ impl<'a, W: Workload> World<'a, W> {
         self.push(next, Ev::Nemesis);
         let n = self.cfg.nodes;
         match self.rng.below(100) {
-            0..=29 if self.partition.is_healed() => {
+            0..=24 if self.partition.is_healed() => {
                 let mut p = Partition::default();
                 match self.rng.below(4) {
                     0 => {
@@ -672,13 +698,18 @@ impl<'a, W: Workload> World<'a, W> {
                 self.record(TraceKind::Partition(p.clone()));
                 self.partition = p;
             }
-            30..=49 if !self.partition.is_healed() => {
+            25..=44 if !self.partition.is_healed() => {
                 self.partition = Partition::default();
                 self.record(TraceKind::Heal);
             }
-            50..=69 => {
+            45..=59 => {
                 let i = self.rng.below(n as u64) as usize;
                 self.crash(i);
+            }
+            60..=69 => {
+                if let Some(i) = self.current_leader() {
+                    self.crash(i);
+                }
             }
             70..=84 => {
                 let i = self.rng.below(n as u64) as usize;
@@ -687,9 +718,19 @@ impl<'a, W: Workload> World<'a, W> {
                     self.slots[i].fs.arm(calls);
                 }
             }
-            85..=87 => {
+            85..=92 => {
+                let i = self.rng.below(n as u64) as usize;
+                self.slots[i].crash_on_vote = true;
+            }
+            93..=94 => {
                 for i in 0..n {
                     self.crash(i);
+                }
+            }
+            95..=97 => {
+                for _ in 0..n / 2 + 1 {
+                    let victim = self.rng.below(n as u64) as usize;
+                    self.crash(victim);
                 }
             }
             _ => {}

@@ -88,6 +88,8 @@ pub struct Status {
     pub term: Term,
     /// Believed leader.
     pub leader: Option<NodeId>,
+    /// Candidate this node voted for in the current term.
+    pub vote: Option<NodeId>,
     /// Highest committed index.
     pub commit: Index,
     /// Highest index handed out for application.
@@ -230,6 +232,7 @@ impl Raft {
             role: self.role,
             term: self.hs.term,
             leader: self.leader,
+            vote: self.hs.vote,
             commit: self.commit,
             applied: self.applied,
             last_index: self.log.last_index(),
@@ -855,7 +858,8 @@ impl Raft {
         let mut matched: Vec<Index> = self.progress.values().map(|p| p.matched).collect();
         matched.push(last);
         matched.sort_unstable_by(|a, b| b.cmp(a));
-        let Some(&n) = matched.get(self.quorum() - 1) else {
+        let short = usize::from(self.cfg.has_bug(crate::bugs::Bug::ShortQuorum));
+        let Some(&n) = matched.get((self.quorum() - 1).saturating_sub(short)) else {
             return;
         };
         if n <= self.commit {

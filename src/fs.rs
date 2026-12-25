@@ -14,7 +14,8 @@ pub trait Fs {
     fn read(&mut self, name: &str) -> io::Result<Option<Vec<u8>>>;
     /// Append to the end, creating the file if needed. Not durable until [`Fs::sync`].
     fn append(&mut self, name: &str, data: &[u8]) -> io::Result<()>;
-    /// Make everything appended to `name` durable.
+    /// Make everything in `name` durable, including bytes that an earlier process appended and
+    /// that were still only in the operating system's cache. A missing file is not an error.
     fn sync(&mut self, name: &str) -> io::Result<()>;
     /// Shorten the file to `len` bytes, durably.
     fn truncate(&mut self, name: &str, len: u64) -> io::Result<()>;
@@ -31,10 +32,21 @@ pub struct DirFs {
 }
 
 impl DirFs {
-    /// Open (and create if missing) a data directory.
+    /// Open (and create if missing) a data directory. Every directory that had to be created is
+    /// made durable together with its parent, so a power cut shortly after the first start cannot
+    /// lose the directory and everything acknowledged inside it.
     pub fn open(dir: impl Into<PathBuf>) -> io::Result<DirFs> {
         let dir = dir.into();
+        let missing: Vec<PathBuf> = dir
+            .ancestors()
+            .take_while(|p| !p.as_os_str().is_empty() && !p.exists())
+            .map(Path::to_path_buf)
+            .collect();
         fs::create_dir_all(&dir)?;
+        for created in missing.iter().rev() {
+            sync_dir_at(created)?;
+            sync_dir_at(parent_or_cwd(created))?;
+        }
         Ok(DirFs {
             dir,
             handles: HashMap::new(),
@@ -47,7 +59,7 @@ impl DirFs {
     }
 
     fn sync_dir(&self) -> io::Result<()> {
-        File::open(&self.dir)?.sync_all()
+        sync_dir_at(&self.dir)
     }
 }
 
@@ -75,6 +87,15 @@ impl Fs for DirFs {
     }
 
     fn sync(&mut self, name: &str) -> io::Result<()> {
+        if !self.handles.contains_key(name) {
+            match OpenOptions::new().append(true).open(self.path(name)) {
+                Ok(f) => {
+                    self.handles.insert(name.to_owned(), f);
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e),
+            }
+        }
         if let Some(f) = self.handles.get(name) {
             f.sync_data()?;
         }
@@ -105,7 +126,13 @@ impl Fs for DirFs {
     }
 }
 
-/// Remove a stale temporary file left by a crash during [`Fs::write_atomic`].
-pub fn remove_stale_tmp(dir: &Path, name: &str) {
-    let _ = fs::remove_file(dir.join(format!("{name}.tmp")));
+fn sync_dir_at(dir: &Path) -> io::Result<()> {
+    File::open(dir)?.sync_all()
+}
+
+fn parent_or_cwd(path: &Path) -> &Path {
+    match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    }
 }

@@ -248,8 +248,8 @@ fn redis_cli_in_cluster_mode_follows_the_redirect() {
     let mut cluster = Cluster::new("redis-cli-moved", 21414, 3);
     cluster.start_all();
     let leader = cluster.wait_leader(Duration::from_secs(10));
-    std::thread::sleep(Duration::from_millis(500));
     let follower = (0..3).find(|&i| i != leader).unwrap();
+    cluster.wait_follows(follower, Duration::from_secs(10));
     let port = cluster.nodes[follower].client.port().to_string();
     let run = |args: &[&str]| {
         let out = std::process::Command::new("redis-cli")
@@ -257,11 +257,14 @@ fn redis_cli_in_cluster_mode_follows_the_redirect() {
             .args(args)
             .output()
             .unwrap();
-        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+        let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
+        text.push_str(&String::from_utf8_lossy(&out.stderr));
+        text.trim().to_owned()
     };
+    let reply = run(&["SET", "hello", "world"]);
     assert!(
-        run(&["SET", "hello", "world"]).ends_with("OK"),
-        "{}",
+        reply.ends_with("OK"),
+        "follower on port {port} led to {reply:?}\n{}",
         cluster.logs()
     );
     assert_eq!(run(&["GET", "hello"]).lines().last(), Some("world"));

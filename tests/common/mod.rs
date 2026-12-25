@@ -238,6 +238,24 @@ impl Cluster {
         }
     }
 
+    /// Waits until node `i` knows who leads, so it can redirect.
+    pub fn wait_follows(&self, i: usize, within: Duration) {
+        let t = Instant::now();
+        while self
+            .info(i)
+            .and_then(|s| info_field(&s, "raft_leader_id"))
+            .is_none_or(|l| l == "0")
+        {
+            assert!(
+                t.elapsed() < within,
+                "node {} knows no leader after {within:?}\n{}",
+                i + 1,
+                self.logs()
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
     pub fn logs(&self) -> String {
         let mut out = String::new();
         for i in 0..self.nodes.len() {

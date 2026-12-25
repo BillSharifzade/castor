@@ -585,6 +585,11 @@ fn render(out: &mut Vec<u8>, reply: &Reply, nodes: &[NodeAddr]) {
 
 // ----- peers -------------------------------------------------------------------------------------
 
+/// Pauses between attempts to reach a peer. The longest one bounds how long a node that comes back
+/// waits before the leader finds it, so it stays below an election timeout.
+const FIRST_RETRY: Duration = Duration::from_millis(50);
+const LAST_RETRY: Duration = Duration::from_millis(250);
+
 async fn outbound_task(
     target: NodeAddr,
     me: NodeId,
@@ -592,7 +597,7 @@ async fn outbound_task(
     mut rx: mpsc::Receiver<Message>,
     mut stop: tokio::sync::watch::Receiver<bool>,
 ) {
-    let mut backoff = Duration::from_millis(50);
+    let mut backoff = FIRST_RETRY;
     loop {
         if *stop.borrow() {
             return;
@@ -617,11 +622,11 @@ async fn outbound_task(
                     _ = tokio::time::sleep(backoff) => {}
                     _ = stop.changed() => return,
                 }
-                backoff = (backoff * 2).min(Duration::from_secs(2));
+                backoff = (backoff * 2).min(LAST_RETRY);
                 continue;
             }
         };
-        backoff = Duration::from_millis(50);
+        backoff = FIRST_RETRY;
         // Messages queued while the peer was unreachable are stale; Raft will resend what matters.
         while rx.try_recv().is_ok() {}
         let mut w = BufWriter::with_capacity(64 * 1024, stream);

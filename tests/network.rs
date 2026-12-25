@@ -104,7 +104,7 @@ fn bulk(s: &str) -> Val {
 
 #[test]
 fn the_command_set_behaves_like_redis() {
-    let s = Running::start("resp-commands", 41400, |_| {});
+    let s = Running::start("resp-commands", 21400, |_| {});
     let mut c = s.client();
     let mut cmd = |a: &[&str]| c.cmd(a).unwrap();
 
@@ -149,7 +149,7 @@ fn the_command_set_behaves_like_redis() {
 
 #[test]
 fn values_are_binary_safe_and_pipelines_keep_their_order() {
-    let s = Running::start("resp-pipeline", 41402, |_| {});
+    let s = Running::start("resp-pipeline", 21402, |_| {});
     let mut c = s.client();
     let blob: Vec<u8> = (0..=255u8).chain(*b"\r\n$3\r\n").collect();
     let mut wire = format!("*3\r\n$3\r\nSET\r\n$4\r\nblob\r\n${}\r\n", blob.len()).into_bytes();
@@ -178,7 +178,7 @@ fn values_are_binary_safe_and_pipelines_keep_their_order() {
 
 #[test]
 fn a_pipelined_read_sees_the_write_before_it() {
-    let s = Running::start("resp-order", 41414, |_| {});
+    let s = Running::start("resp-order", 21414, |_| {});
     let mut c = s.client();
     let mut wire = Vec::new();
     for i in 0..300 {
@@ -201,7 +201,7 @@ fn a_pipelined_read_sees_the_write_before_it() {
 
 #[test]
 fn acknowledged_writes_survive_a_restart_from_snapshot_and_log() {
-    let mut s = Running::start("resp-restart", 41404, |c| c.snapshot_threshold = 20);
+    let mut s = Running::start("resp-restart", 21404, |c| c.snapshot_threshold = 20);
     {
         let mut c = s.client();
         for i in 0..100 {
@@ -227,7 +227,7 @@ fn acknowledged_writes_survive_a_restart_from_snapshot_and_log() {
     s.keep_dir = true;
     drop(s);
 
-    let mut again = Running::start_in(dir, 41404, |c| c.snapshot_threshold = 20);
+    let mut again = Running::start_in(dir, 21404, |c| c.snapshot_threshold = 20);
     let mut c = again.client();
     for i in 0..100 {
         assert_eq!(
@@ -242,7 +242,7 @@ fn acknowledged_writes_survive_a_restart_from_snapshot_and_log() {
 
 #[test]
 fn hostile_client_input_is_refused_and_the_server_keeps_serving() {
-    let s = Running::start("resp-hostile", 41406, |c| {
+    let s = Running::start("resp-hostile", 21406, |c| {
         c.request_timeout = Duration::from_secs(1)
     });
     let attacks: Vec<(&str, Vec<u8>)> = vec![
@@ -297,7 +297,7 @@ fn hostile_client_input_is_refused_and_the_server_keeps_serving() {
 
 #[test]
 fn a_client_that_stalls_mid_command_is_disconnected() {
-    let s = Running::start("resp-slowloris", 41408, |c| {
+    let s = Running::start("resp-slowloris", 21408, |c| {
         c.request_timeout = Duration::from_millis(500)
     });
     let mut raw = TcpStream::connect(s.client).unwrap();
@@ -315,7 +315,7 @@ fn a_client_that_stalls_mid_command_is_disconnected() {
 
 #[test]
 fn the_connection_limit_is_enforced() {
-    let s = Running::start("resp-limit", 41410, |c| c.max_clients = 3);
+    let s = Running::start("resp-limit", 21410, |c| c.max_clients = 3);
     // The start-up probe's connection may still be closing; keep trying until three are held.
     let started = Instant::now();
     let mut held: Vec<Client> = Vec::new();
@@ -344,7 +344,7 @@ fn the_connection_limit_is_enforced() {
 
 #[test]
 fn hostile_peer_connections_are_refused_and_do_not_disturb_clients() {
-    let s = Running::start("peer-hostile", 41412, |_| {});
+    let s = Running::start("peer-hostile", 21412, |_| {});
     let mut hello_wrong_tag = b"CSTR\x01".to_vec();
     hello_wrong_tag.extend_from_slice(&1u64.to_le_bytes());
     hello_wrong_tag.extend_from_slice(&[7u8; 16]);

@@ -34,7 +34,7 @@ kill %1 %2 %3
 scripts/soak.sh
 ```
 
-A follower answers `-MOVED 0 host:port` with the leader's address. `redis-cli -c` follows it; most client libraries do not and need the leader's address. Everything binds to the addresses given in `--node`.
+A follower answers `-MOVED 0 host:port` with the leader's address. `redis-cli -c` follows it; most client libraries do not and need the leader's address. Everything binds to the addresses given in `--node`. On Linux keep the ports below 32768: higher ones are handed out to outgoing connections and may be taken when a node starts.
 
 ## How it works
 

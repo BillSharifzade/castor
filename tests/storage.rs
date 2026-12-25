@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use common::{Client, Cluster, Val};
 
-/// The tests share ports 41416 to 41419, so they run one at a time.
+/// The tests share ports 21416 to 21419, so they run one at a time.
 static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
 fn one_at_a_time() -> std::sync::MutexGuard<'static, ()> {
@@ -82,7 +82,7 @@ fn wait_up(c: &Cluster, within: Duration) {
 #[test]
 fn a_second_server_on_the_same_directory_is_refused_and_the_log_is_untouched() {
     let _one = one_at_a_time();
-    let mut c = Cluster::new("storage-lock", 41416, 1);
+    let mut c = Cluster::new("storage-lock", 21416, 1);
     c.start(0);
     wait_up(&c, Duration::from_secs(10));
     let mut cl = Client::connect(c.nodes[0].client).unwrap();
@@ -95,7 +95,7 @@ fn a_second_server_on_the_same_directory_is_refused_and_the_log_is_untouched() {
     let data = c.nodes[0].data.clone();
 
     // The mistake: the same command a second time. It must stop at the lock, before it binds or reads.
-    let same = serve_args(1, &[(1, 41416)], &data, &key);
+    let same = serve_args(1, &[(1, 21416)], &data, &key);
     let (status, stderr) = run_to_exit(&same, &c.dir);
     assert!(!status.success());
     assert!(
@@ -103,7 +103,7 @@ fn a_second_server_on_the_same_directory_is_refused_and_the_log_is_untouched() {
         "the refusal should name the lock, got: {stderr}"
     );
     // The same mistake with different ports.
-    let other_ports = serve_args(1, &[(1, 41418)], &data, &key);
+    let other_ports = serve_args(1, &[(1, 21418)], &data, &key);
     let (status, stderr) = run_to_exit(&other_ports, &c.dir);
     assert!(!status.success());
     assert!(stderr.contains("in use by another process"), "{stderr}");
@@ -127,7 +127,7 @@ fn a_second_server_on_the_same_directory_is_refused_and_the_log_is_untouched() {
 #[test]
 fn a_directory_cannot_be_started_as_another_node_or_in_another_cluster() {
     let _one = one_at_a_time();
-    let mut c = Cluster::new("storage-identity", 41416, 1);
+    let mut c = Cluster::new("storage-identity", 21416, 1);
     c.start(0);
     wait_up(&c, Duration::from_secs(10));
     let mut cl = Client::connect(c.nodes[0].client).unwrap();
@@ -137,7 +137,7 @@ fn a_directory_cannot_be_started_as_another_node_or_in_another_cluster() {
     let key = c.dir.join("key");
     let data = c.nodes[0].data.clone();
 
-    let as_node_2 = serve_args(2, &[(1, 41416), (2, 41418)], &data, &key);
+    let as_node_2 = serve_args(2, &[(1, 21416), (2, 21418)], &data, &key);
     let (status, stderr) = run_to_exit(&as_node_2, &c.dir);
     assert!(!status.success());
     assert!(
@@ -145,7 +145,7 @@ fn a_directory_cannot_be_started_as_another_node_or_in_another_cluster() {
             && stderr.contains("node 2 of cluster [1,2]"),
         "{stderr}"
     );
-    let bigger_cluster = serve_args(1, &[(1, 41416), (2, 41418)], &data, &key);
+    let bigger_cluster = serve_args(1, &[(1, 21416), (2, 21418)], &data, &key);
     let (status, stderr) = run_to_exit(&bigger_cluster, &c.dir);
     assert!(!status.success());
     assert!(
@@ -155,7 +155,7 @@ fn a_directory_cannot_be_started_as_another_node_or_in_another_cluster() {
 
     // A log without its identity record is not trusted either.
     std::fs::remove_file(data.join("identity")).unwrap();
-    let same = serve_args(1, &[(1, 41416)], &data, &key);
+    let same = serve_args(1, &[(1, 21416)], &data, &key);
     let (status, stderr) = run_to_exit(&same, &c.dir);
     assert!(!status.success());
     assert!(stderr.contains("no `identity` record"), "{stderr}");
@@ -164,7 +164,7 @@ fn a_directory_cannot_be_started_as_another_node_or_in_another_cluster() {
 #[test]
 fn damage_in_old_synced_data_is_refused_but_a_damaged_last_record_is_cut() {
     let _one = one_at_a_time();
-    let mut c = Cluster::new("storage-damage", 41416, 1);
+    let mut c = Cluster::new("storage-damage", 21416, 1);
     c.start(0);
     wait_up(&c, Duration::from_secs(10));
     let mut cl = Client::connect(c.nodes[0].client).unwrap();
@@ -177,7 +177,7 @@ fn damage_in_old_synced_data_is_refused_but_a_damaged_last_record_is_cut() {
     let data = c.nodes[0].data.clone();
     let wal = data.join("wal");
     let original = std::fs::read(&wal).unwrap();
-    let args = serve_args(1, &[(1, 41416)], &data, &key);
+    let args = serve_args(1, &[(1, 21416)], &data, &key);
 
     // A bit flipped near the start, in bytes that were synced long ago: refuse to start.
     let mut damaged = original.clone();
@@ -225,10 +225,10 @@ fn damage_in_old_synced_data_is_refused_but_a_damaged_last_record_is_cut() {
 #[test]
 fn a_key_file_that_is_not_text_is_rejected() {
     let _one = one_at_a_time();
-    let c = Cluster::new("storage-key", 41416, 1);
+    let c = Cluster::new("storage-key", 21416, 1);
     let key = c.dir.join("binary-key");
     std::fs::write(&key, [0xffu8, 0xfe, 0x80, 0x81].repeat(8)).unwrap();
-    let args = serve_args(1, &[(1, 41416)], &c.nodes[0].data, &key);
+    let args = serve_args(1, &[(1, 21416)], &c.nodes[0].data, &key);
     let (status, stderr) = run_to_exit(&args, &c.dir);
     assert!(!status.success());
     assert!(stderr.contains("not valid text"), "{stderr}");

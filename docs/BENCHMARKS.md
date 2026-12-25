@@ -6,7 +6,7 @@ SKIP_FAILOVER=1 scripts/bench.sh              # only the throughput table
 CASTOR_BENCH_DIR=/mnt/ssd scripts/bench.sh    # put the logs on another disk
 ```
 
-The script starts one node and then three nodes on 127.0.0.1 (ports from 41400), finds the leader, runs
+The script starts one node and then three nodes on 127.0.0.1 (ports from 21400), finds the leader, runs
 `redis-benchmark` against it, prints the table below, and then runs the failover test. It needs
 `redis-benchmark` and `redis-cli` (`valkey-benchmark` and `valkey-cli` work if they are installed under those
 names). Every node logs into a fresh directory under `CASTOR_BENCH_DIR` (default `target/`). Use a directory

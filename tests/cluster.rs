@@ -189,7 +189,7 @@ fn killing_the_leader_loses_no_acknowledged_write_and_writes_resume() {
         .unwrap_or(1);
     let mut times = Vec::new();
     for r in 0..runs {
-        times.push(failover_round(41404, &format!("failover{r}"), r == 0).as_millis());
+        times.push(failover_round(21404, &format!("failover{r}"), r == 0).as_millis());
     }
     times.sort_unstable();
     eprintln!("failover times in ms, sorted: {times:?}");
@@ -204,7 +204,7 @@ fn followers_redirect_clients_to_the_leader() {
     let _one = ONE_AT_A_TIME
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let mut cluster = Cluster::new("redirect", 41410, 3);
+    let mut cluster = Cluster::new("redirect", 21410, 3);
     cluster.start_all();
     let leader = cluster.wait_leader(Duration::from_secs(10));
     let follower = (0..3).find(|&i| i != leader).unwrap();
@@ -245,7 +245,7 @@ fn redis_cli_in_cluster_mode_follows_the_redirect() {
         eprintln!("redis-cli not installed; skipping");
         return;
     }
-    let mut cluster = Cluster::new("redis-cli-moved", 41414, 3);
+    let mut cluster = Cluster::new("redis-cli-moved", 21414, 3);
     cluster.start_all();
     let leader = cluster.wait_leader(Duration::from_secs(10));
     std::thread::sleep(Duration::from_millis(500));

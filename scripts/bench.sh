@@ -10,7 +10,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-BASE=${CASTOR_BENCH_PORT:-41400}
+BASE=${CASTOR_BENCH_PORT:-21400}
 PARENT=${CASTOR_BENCH_DIR:-target}
 CLIENTS=${CLIENTS:-50}
 WRITES=${WRITES:-20000}

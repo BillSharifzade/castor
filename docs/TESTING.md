@@ -7,7 +7,7 @@ cargo clippy --all-targets --all-features -- -D warnings
 ```
 
 `--all-features` turns on `bugs`, which adds the injected defects and the tests that need them. The suites
-that start `castor` processes use ports 41400 to 41419 on 127.0.0.1 and serialise themselves.
+that start `castor` processes use ports 21400 to 21419 on 127.0.0.1 and serialise themselves.
 
 ## What each suite covers
 

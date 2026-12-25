@@ -14,9 +14,12 @@ on a real disk: on tmpfs `fsync` costs nothing and the numbers mean nothing.
 
 ## Conditions of the figures below
 
-* Linux 7.3.9, six hardware threads, shared by the benchmark client, the server nodes and whatever else the
-  machine was running. Load average 3.2 when the script started; other projects were using the machine as well.
-* Logs on btrfs on an NVMe disk. The script measures one synchronous 4 KiB write on that disk: 388 µs.
+* Intel i7-13620H, Linux 7.3.9, ten hardware threads, shared by the benchmark client and the server nodes. No other
+  program used more than a few percent of the CPU.
+* Logs on btrfs on a consumer NVMe SSD. The script measured one synchronous 4 KiB write at 407 µs just before the run.
+  **Under steady load the same disk stalls.** A plain loop of 4 KiB writes with `fdatasync`, run on its own, had no
+  sync above 10 ms out of 1,500 when the disk had rested, and 163 out of 1,500 (up to 34 ms) after a stretch of
+  synced writes. The rows after the first one were measured in that state.
 * **All three nodes share one machine and one disk.** The three-node figures show how much work the code does
   per request, not how a cluster of three machines would behave.
 * The benchmark tool installed here is `valkey-benchmark 9.2.2` under the name `redis-benchmark`; it is not
@@ -28,19 +31,20 @@ on a real disk: on tmpfs `fsync` costs nothing and the numbers mean nothing.
 
 | scenario                   | nodes | clients | pipeline | requests/s  | avg ms  | p50 ms  | p99 ms  |
 |----------------------------|-------|---------|----------|-------------|---------|---------|---------|
-| SET, fsync before ack      |     1 |      50 |        1 |       42553 |    1.10 |    1.09 |    1.49 |
-| SET, one client            |     1 |       1 |        1 |        1755 |    0.56 |    0.54 |    0.72 |
-| SET, pipelined             |     1 |      50 |       16 |      281690 |    2.62 |    2.63 |    3.50 |
-| INCR                       |     1 |      50 |        1 |       39448 |    1.20 |    1.14 |    1.82 |
-| GET, ReadIndex per batch   |     1 |      50 |        1 |      137552 |    0.20 |    0.21 |    0.32 |
-| SET, fsync before ack      |     3 |      50 |        1 |       12796 |    3.83 |    3.76 |    9.49 |
-| SET, one client            |     3 |       1 |        1 |         782 |    1.27 |    1.25 |    1.67 |
-| SET, pipelined             |     3 |      50 |       16 |      160000 |    4.70 |    4.68 |   10.36 |
-| INCR                       |     3 |      50 |        1 |       12508 |    3.92 |    3.78 |   11.57 |
-| GET, ReadIndex per batch   |     3 |      50 |        1 |      106045 |    0.34 |    0.34 |    0.54 |
+| SET, fsync before ack      |     1 |      50 |        1 |       46948 |    1.01 |    0.90 |    5.72 |
+| SET, one client            |     1 |       1 |        1 |         430 |    2.32 |    0.47 |   20.09 |
+| SET, pipelined             |     1 |      50 |       16 |      145985 |    5.29 |    2.14 |   19.28 |
+| INCR                       |     1 |      50 |        1 |       10241 |    4.82 |    0.98 |   18.54 |
+| GET, ReadIndex per batch   |     1 |      50 |        1 |      228310 |    0.12 |    0.11 |    0.21 |
+| SET, fsync before ack      |     3 |      50 |        1 |        3890 |   12.78 |   15.93 |   25.33 |
+| SET, one client            |     3 |       1 |        1 |         196 |    5.10 |    1.14 |   21.45 |
+| SET, pipelined             |     3 |      50 |       16 |       35461 |   21.25 |   23.44 |   46.69 |
+| INCR                       |     3 |      50 |        1 |        2875 |   17.32 |   18.29 |   33.89 |
+| GET, ReadIndex per batch   |     3 |      50 |        1 |      191939 |    0.19 |    0.19 |    0.32 |
 
 How to read it:
 
+* Writes wait for the disk, reads do not. The rows with writes would change most on a disk that does not stall.
 * With 50 clients one `fsync` covers many writes (group commit), so throughput is far above one divided by
   the `fsync` time. A single client pays for a whole `fsync` per request.
 * Three nodes are slower than one because a write waits for a second node to make it durable, and the
@@ -53,7 +57,7 @@ How to read it:
 
 `tests/cluster.rs` starts three `castor serve` processes, sends writes from eight threads, kills the leader
 with `SIGKILL` and times how long it takes until a write succeeds again. Five runs on a release build:
-99, 108, 115, 145 and 314 ms. Election timeouts are 100 to 200 ms with 10 ms ticks. In every run every
+302, 321, 388, 425 and 524 ms. Election timeouts are 300 to 600 ms with 10 ms ticks. In every run every
 acknowledged write was still present afterwards, and the test fails if recovery takes longer than 3 seconds.
 All three processes ran on one machine and one disk.
 

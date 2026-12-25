@@ -74,17 +74,19 @@ Seven deliberately broken variants can be switched on with `--features bugs`. Si
 
 **Seeds.** Seeds 0 to 29,999 all passed: 150.8 million operations checked for linearizability across 366,272 crashes, 71,973 partitions and 224,760 elections, 191.6 hours of virtual time, in two runs of 6,000 and 24,000 seeds that took 402 seconds on six threads. The checker ran out of its search budget on 15 of those seeds and reported *unknown* for them; the other 29,985 were decided. CI runs the first 60 seeds on every push.
 
-**Failover.** With three real processes and eight threads writing, `SIGKILL` of the leader was followed by the first successful write after 99, 108, 115, 145 and 314 ms (release build, election timeouts of 100 to 200 ms). Every write that had been acknowledged was still there afterwards.
+**Failover.** With three real processes and eight threads writing, `SIGKILL` of the leader was followed by the first successful write after 302, 321, 388, 425 and 524 ms (release build, elections after 300 to 600 ms of silence). Every write that had been acknowledged was still there afterwards. `--election-ms` trades faster failover against tolerance for slow disks.
 
-Throughput with `fsync` before every acknowledgement, from `scripts/bench.sh` (six threads shared with other programs on the machine, load average 3.2, one run, one disk for all three nodes):
+Throughput with `fsync` before every acknowledgement, from `scripts/bench.sh` (i7-13620H, ten hardware threads, otherwise idle, one run, one consumer SSD for all three nodes):
 
 | scenario                   | nodes | clients | pipeline | requests/s  | avg ms  | p50 ms  | p99 ms  |
 |----------------------------|-------|---------|----------|-------------|---------|---------|---------|
-| SET, fsync before ack      |     1 |      50 |        1 |       42553 |    1.10 |    1.09 |    1.49 |
-| SET, pipelined             |     1 |      50 |       16 |      281690 |    2.62 |    2.63 |    3.50 |
-| GET, ReadIndex per batch   |     1 |      50 |        1 |      137552 |    0.20 |    0.21 |    0.32 |
-| SET, fsync before ack      |     3 |      50 |        1 |       12796 |    3.83 |    3.76 |    9.49 |
-| SET, pipelined             |     3 |      50 |       16 |      160000 |    4.70 |    4.68 |   10.36 |
+| SET, fsync before ack      |     1 |      50 |        1 |       46948 |    1.01 |    0.90 |    5.72 |
+| SET, pipelined             |     1 |      50 |       16 |      145985 |    5.29 |    2.14 |   19.28 |
+| GET, ReadIndex per batch   |     1 |      50 |        1 |      228310 |    0.12 |    0.11 |    0.21 |
+| SET, fsync before ack      |     3 |      50 |        1 |        3890 |   12.78 |   15.93 |   25.33 |
+| SET, pipelined             |     3 |      50 |       16 |       35461 |   21.25 |   23.44 |   46.69 |
+
+The disk sets the pace of every `SET`. This SSD answers an `fsync` in 0.4 ms at first and then, under steady load, takes 15 to 20 ms for many of them, which is what the high p99 values show.
 
 The full table, the conditions and the caveats are in [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md), and the details of every test suite in [`docs/TESTING.md`](docs/TESTING.md).
 

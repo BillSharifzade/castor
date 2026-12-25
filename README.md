@@ -4,7 +4,7 @@ A replicated key-value store that speaks the Redis protocol, built on Raft, toge
 
 ![Seed 7: three nodes, 23 virtual seconds, two partitions, eleven crashes. Yellow is a leader.](assets/timeline.svg)
 
-That picture is real output: `castor sim --seed 7 --svg assets/timeline.svg`. Every row is computed from the run. Yellow bars are leaders and are labelled with their term, `×` is a crash, grey bands are partitions, and the bars underneath count commits and acknowledged client requests. The verdict at the bottom comes from the checker. The same run in a terminal:
+That picture is real output: `castor sim --seed 7 --svg assets/timeline.svg`. Every row is computed from the run. Yellow bars are leaders and are labelled with their term, `×` is a crash, grey bands are partitions, the line is the commit index and the bars are acknowledged client requests per interval. The verdict at the bottom comes from the checker. The same run in a terminal (an excerpt):
 
 ```
 castor sim  seed 7   3 nodes   23.0 s virtual   128335 events
@@ -47,7 +47,7 @@ redis-cli -c -p 7001 SET greeting hello    # -c follows the redirect to whicheve
 redis-cli -c -p 7001 GET greeting
 kill %1 %2 %3                              # stop the cluster
 
-# 3. Run the checks on many seeds.
+# 3. Run the simulator on 2,000 seeds; it prints totals and the first failing seeds, if any.
 scripts/soak.sh
 ```
 

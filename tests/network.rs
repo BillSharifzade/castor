@@ -316,9 +316,21 @@ fn a_client_that_stalls_mid_command_is_disconnected() {
 #[test]
 fn the_connection_limit_is_enforced() {
     let s = Running::start("resp-limit", 41410, |c| c.max_clients = 3);
-    let mut held: Vec<Client> = (0..3).map(|_| s.client()).collect();
-    for c in &mut held {
-        assert_eq!(c.cmd(&["PING"]).unwrap(), Val::Simple("PONG".into()));
+    // The start-up probe's connection may still be closing; keep trying until three are held.
+    let started = Instant::now();
+    let mut held: Vec<Client> = Vec::new();
+    while held.len() < 3 {
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "could not hold 3 connections"
+        );
+        if let Ok(mut c) = Client::connect(s.client)
+            && c.cmd(&["PING"]).is_ok()
+        {
+            held.push(c);
+        } else {
+            std::thread::sleep(Duration::from_millis(50));
+        }
     }
     let mut extra = Client::connect(s.client).unwrap();
     assert!(

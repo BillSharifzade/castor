@@ -5,9 +5,10 @@
 //! next one (group commit). Tokio tasks do the sockets and talk to that thread over channels.
 
 use std::collections::HashMap;
+use std::fs::{File, OpenOptions, TryLockError};
 use std::io;
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -122,7 +123,32 @@ impl Handle {
     }
 }
 
+/// Take an exclusive lock on the data directory for as long as the returned file lives.
+///
+/// Two processes on one directory would each read the log while the other appends, take a
+/// partial record for a torn tail and cut it off. The lock is taken before anything is read.
+fn lock_data_dir(dir: &Path) -> io::Result<File> {
+    let path = dir.join("lock");
+    let file = OpenOptions::new().create(true).append(true).open(&path)?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(TryLockError::WouldBlock) => Err(io::Error::new(
+            io::ErrorKind::AddrInUse,
+            format!(
+                "data directory {} is in use by another process (it holds the lock on {})",
+                dir.display(),
+                path.display()
+            ),
+        )),
+        Err(TryLockError::Error(e)) => Err(e),
+    }
+}
+
 /// Recover from disk and start serving.
+///
+/// The order matters: lock the data directory, bind both ports, and only then read the log,
+/// because recovery may cut the file and a second server on the same directory must never get
+/// that far.
 pub async fn start(cfg: ServerConfig) -> io::Result<Handle> {
     if cfg.key.len() < peer::MIN_KEY_LEN {
         return Err(io_err(format!(
@@ -138,12 +164,24 @@ pub async fn start(cfg: ServerConfig) -> io::Result<Handle> {
         .ok_or_else(|| io_err("this node's id is not in the cluster list"))?;
     let voters: Vec<NodeId> = cfg.nodes.iter().map(|n| n.id).collect();
 
+    let fs = DirFs::open(&cfg.data_dir)?;
+    let lock = lock_data_dir(&cfg.data_dir)?;
+    let client_listener = TcpListener::bind(me.client).await?;
+    let peer_listener = TcpListener::bind(me.peer).await?;
+    let client_addr = client_listener.local_addr()?;
+    let peer_addr = peer_listener.local_addr()?;
+
     let mut rc = raft::Config::new(cfg.id, voters);
     rc.election_ticks = cfg.election_ticks;
     rc.heartbeat_ticks = cfg.heartbeat_ticks;
     let mut nc = NodeConfig::new(rc);
     nc.snapshot_threshold = cfg.snapshot_threshold;
-    let node = Node::open(nc, KvStore::new(), DirFs::open(&cfg.data_dir)?)?;
+    let node = Node::open(nc, KvStore::new(), fs).map_err(|e| {
+        io::Error::new(
+            e.kind(),
+            format!("data directory {}: {e}", cfg.data_dir.display()),
+        )
+    })?;
     let discarded = node.stats().recovered_discarded_bytes;
     let st = node.status();
     eprintln!(
@@ -158,11 +196,6 @@ pub async fn start(cfg: ServerConfig) -> io::Result<Handle> {
             String::new()
         }
     );
-
-    let client_listener = TcpListener::bind(me.client).await?;
-    let peer_listener = TcpListener::bind(me.peer).await?;
-    let client_addr = client_listener.local_addr()?;
-    let peer_addr = peer_listener.local_addr()?;
 
     let (tx, rx) = mpsc::channel::<Event>(16 * 1024);
     let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
@@ -184,7 +217,11 @@ pub async fn start(cfg: ServerConfig) -> io::Result<Handle> {
     let info_nodes = nodes.clone();
     let thread = std::thread::Builder::new()
         .name(format!("castor-node-{}", cfg.id))
-        .spawn(move || node_loop(node, rx, outbound, info_nodes))?;
+        .spawn(move || {
+            // The lock is released when the node thread ends, not when the handle is dropped.
+            let _lock = lock;
+            node_loop(node, rx, outbound, info_nodes);
+        })?;
 
     let shared = Arc::new(Shared {
         tx: tx.clone(),

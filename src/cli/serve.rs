@@ -52,7 +52,10 @@ pub(crate) fn serve(args: &[String]) -> Result<ExitCode, String> {
         .one("key-file")
         .ok_or("`--key-file` is required; make one with `castor keygen --out FILE`")?;
     let raw = std::fs::read(key_path).map_err(|e| format!("cannot read {key_path}: {e}"))?;
-    let key = String::from_utf8_lossy(&raw).trim().as_bytes().to_vec();
+    let text = String::from_utf8(raw).map_err(|_| {
+        format!("{key_path} is not valid text; use a key made by `castor keygen --out FILE`")
+    })?;
+    let key = text.trim().as_bytes().to_vec();
     if key.len() < MIN_KEY_LEN {
         return Err(format!(
             "the key in {key_path} is shorter than {MIN_KEY_LEN} bytes"

@@ -128,8 +128,13 @@ fn fnv(data: &[u8]) -> u64 {
 
 impl<S: StateMachine, F: Fs> Node<S, F> {
     /// Recover from `fs` and start as a follower.
-    pub fn open(cfg: NodeConfig, mut sm: S, fs: F) -> io::Result<Node<S, F>> {
-        let (wal, rec) = Wal::open(fs)?;
+    ///
+    /// Fails if the directory belongs to another node or cluster, or if damage is found in data
+    /// that had been synced (see [`Wal::open`]).
+    pub fn open(cfg: NodeConfig, mut sm: S, mut fs: F) -> io::Result<Node<S, F>> {
+        crate::identity::check(&mut fs, cfg.raft.id, &cfg.raft.voters)?;
+        let sync_recovered = !cfg.raft.has_bug(crate::bugs::Bug::SkipRecoverySync);
+        let (wal, rec) = Wal::open_with(fs, sync_recovered)?;
         if let Some(s) = &rec.snapshot {
             sm.restore(&s.data).map_err(invalid)?;
         }
@@ -270,8 +275,10 @@ impl<S: StateMachine, F: Fs> Node<S, F> {
                 StorageOp::Truncate { from } => self.wal.put_truncate(*from),
                 StorageOp::Append(entries) => self.wal.put_entries(entries),
                 StorageOp::InstallSnapshot(s) => {
-                    self.wal.compact(s, self.raft.hard_state(), &[])?;
+                    // Restore first: a snapshot that does not decode must not reach the disk, or this
+                    // node could never start again.
                     self.sm.restore(&s.data).map_err(invalid)?;
+                    self.wal.compact(s, self.raft.hard_state(), &[])?;
                     self.applied = s.index;
                     let stale = self.pending.split_off(&(s.index + 1));
                     let dropped = std::mem::replace(&mut self.pending, stale);

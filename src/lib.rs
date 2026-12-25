@@ -6,6 +6,7 @@ pub mod bugs;
 pub mod codec;
 pub mod commands;
 pub mod fs;
+mod identity;
 pub mod kv;
 pub mod lin;
 pub mod node;

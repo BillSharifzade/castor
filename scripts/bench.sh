@@ -71,7 +71,10 @@ run() {
   redis-benchmark -h 127.0.0.1 -p "$LEADER_PORT" -t "$cmd" -n "$reqs" -c "$clients" -P "$pipe" -d 16 -r 100000 --csv 2>/dev/null |
     tr -d '"' |
     awk -F, -v label="$label" -v nodes="$nodes" -v c="$clients" -v p="$pipe" '
-      $2 + 0 > 0 { printf "| %-26s | %5s | %7s | %8s | %11.0f | %7.2f | %7.2f | %7.2f |\n", label, nodes, c, p, $2, $3, $5, $7 }'
+      $2 + 0 > 0 { printf "| %-26s | %5s | %7s | %8s | %11.0f | %7.2f | %7.2f | %7.2f |\n", label, nodes, c, p, $2, $3, $5, $7 }' || {
+    echo "$label on $nodes nodes: the benchmark tool stopped early; it does so when the leader changes" >&2
+    exit 1
+  }
 }
 
 echo "machine: $(uname -sr), $(nproc) hardware threads, load average $(cut -d' ' -f1-3 /proc/loadavg)"

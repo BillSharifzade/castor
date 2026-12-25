@@ -10,6 +10,9 @@ use castor::server::{self, NodeAddr, ServerConfig};
 
 use super::args::Args;
 
+/// Accepted values of `--election-ms`.
+const ELECTION_MS: std::ops::RangeInclusive<u64> = 100..=60_000;
+
 fn parse_node(spec: &str) -> Result<NodeAddr, String> {
     let bad = || {
         format!(
@@ -31,7 +34,14 @@ fn parse_node(spec: &str) -> Result<NodeAddr, String> {
 
 pub(crate) fn serve(args: &[String]) -> Result<ExitCode, String> {
     let a = Args::parse(args, &[])?;
-    a.only(&["id", "node", "data-dir", "key-file", "snapshot-every"])?;
+    a.only(&[
+        "id",
+        "node",
+        "data-dir",
+        "key-file",
+        "snapshot-every",
+        "election-ms",
+    ])?;
     let id = a.number("id")?.ok_or("`--id` is required")?;
     let nodes = a
         .all("node")
@@ -69,6 +79,16 @@ pub(crate) fn serve(args: &[String]) -> Result<ExitCode, String> {
     let mut cfg = ServerConfig::new(id, nodes, data_dir, key);
     if let Some(n) = a.number("snapshot-every")? {
         cfg.snapshot_threshold = n.max(1);
+    }
+    if let Some(ms) = a.number("election-ms")? {
+        if !ELECTION_MS.contains(&ms) {
+            return Err(format!(
+                "`--election-ms` must be from {} to {}",
+                ELECTION_MS.start(),
+                ELECTION_MS.end()
+            ));
+        }
+        cfg.election_ticks = ms / cfg.tick_ms;
     }
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)

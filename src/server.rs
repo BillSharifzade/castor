@@ -53,7 +53,9 @@ pub struct ServerConfig {
     pub snapshot_threshold: u64,
     /// Milliseconds per Raft tick.
     pub tick_ms: u64,
-    /// Election timeout in ticks.
+    /// Shortest election timeout in ticks; each wait is a random length up to twice this. A leader
+    /// sends no heartbeat while it waits for its disk, so this must be longer than the disk's
+    /// worst `fsync`, or a healthy leader gets replaced.
     pub election_ticks: u64,
     /// Heartbeat interval in ticks.
     pub heartbeat_ticks: u64,
@@ -64,7 +66,7 @@ pub struct ServerConfig {
 }
 
 impl ServerConfig {
-    /// Defaults: 10 ms ticks, 100 to 200 ms elections, snapshot every 50,000 entries.
+    /// Defaults: 10 ms ticks, 300 to 600 ms elections, snapshot every 50,000 entries.
     pub fn new(id: NodeId, nodes: Vec<NodeAddr>, data_dir: PathBuf, key: Vec<u8>) -> ServerConfig {
         ServerConfig {
             id,
@@ -73,7 +75,7 @@ impl ServerConfig {
             key,
             snapshot_threshold: 50_000,
             tick_ms: 10,
-            election_ticks: 10,
+            election_ticks: 30,
             heartbeat_ticks: 3,
             max_clients: 1024,
             request_timeout: Duration::from_secs(10),

@@ -41,6 +41,13 @@ outputs do not depend on hash seeds.
   have heard from a leader within the minimum election timeout (leader stickiness), and a leader refuses
   always.
 * **Check-quorum.** A leader that has not heard from a quorum for an election timeout steps down.
+* **Election timeout and slow disks.** The node thread sends nothing while it waits for `fsync`, so a leader on a
+  stalled disk is silent. The server therefore waits 300 to 600 ms before an election (`--election-ms` sets the
+  lower bound) with a heartbeat every 30 ms. With 100 to 200 ms, three nodes on one consumer SSD that stalled for
+  tens of milliseconds at a time replaced a healthy leader twice in six rounds of load; with 300 to 600 ms the
+  first leader stayed through six rounds, with single writes as slow as 383 ms. A
+  needless election does not lose acknowledged writes, but it interrupts clients with `-MOVED`. The price is a later
+  failover. The simulator uses its own, shorter timeouts.
 * **Replication** with a probe/replicate flow per follower, optimistic pipelining once a follower is matched,
   and conflict hints so a rejected append skips a whole run of conflicting entries.
 * **Commit rule.** A leader counts replicas only for entries of its own term. A new leader appends a no-op so

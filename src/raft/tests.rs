@@ -45,7 +45,25 @@ impl Net {
         }
     }
 
+    fn from_nodes(nodes: BTreeMap<NodeId, Raft>) -> Net {
+        Net {
+            nodes,
+            queue: VecDeque::new(),
+            isolated: BTreeSet::new(),
+            applied: BTreeMap::new(),
+            reads: Vec::new(),
+            failed_reads: Vec::new(),
+            entropy: 777,
+        }
+    }
+
     fn drain(&mut self) {
+        self.drain_until(|_| false);
+    }
+
+    /// Deliver messages until one satisfies `stop`; that one is delivered and then delivery halts,
+    /// leaving whatever it caused unsent.
+    fn drain_until(&mut self, stop: impl Fn(&Message) -> bool) {
         for _ in 0..10_000 {
             let ids: Vec<NodeId> = self.nodes.keys().copied().collect();
             for id in ids {
@@ -63,8 +81,12 @@ impl Net {
                 if self.isolated.contains(&m.from) || self.isolated.contains(&m.to) {
                     continue;
                 }
+                let halt = stop(&m);
                 if let Some(n) = self.nodes.get_mut(&m.to) {
                     n.step(m);
+                }
+                if halt {
+                    return;
                 }
             }
         }
@@ -396,4 +418,154 @@ fn invalid_configs_are_rejected() {
     c.election_ticks = 3;
     c.heartbeat_ticks = 3;
     assert!(bad(c));
+}
+
+// ----- figure 8 of the Raft paper ---------------------------------------------------------------
+
+fn data_entry(term: Term, index: Index, text: &str) -> Entry {
+    Entry {
+        term,
+        index,
+        data: Bytes::copy_from_slice(text.as_bytes()),
+    }
+}
+
+/// What the figure 8 schedule did.
+struct Figure8 {
+    /// Entries node 1 had been told to apply right after node 3 stored the old entry.
+    node1_committed: Vec<(Index, Term)>,
+    /// The term node 3 ends up holding at index 2, after a different leader overwrote it.
+    node3_term_at_2: Option<Term>,
+}
+
+/// The schedule from figure 8 of the Raft paper, step by step, on five nodes.
+///
+/// Index 1 (term 1) is on every node. Index 2 was written in term 2 by node 1 and reached node 2
+/// only. Node 5 holds a different entry at index 2, from term 3. Node 1 is elected again in
+/// term 4, appends its no-op at index 3 and replicates. Node 2 acknowledges everything up to 3.
+/// Node 3 is missing index 2, so node 1 sends it that entry on its own (one entry per message) and
+/// node 3 acknowledges up to 2. At that moment index 2 is stored on nodes 1, 2 and 3, a majority,
+/// but it is from term 2 and the leader's term is 4: committing it by counting replicas is the
+/// mistake. Node 1 then dies before the entry at index 3 reaches a majority. Node 5, whose last
+/// entry is from term 3, wins the next election and overwrites index 2 everywhere it can.
+fn figure_8(old_term_commit_defect: bool) -> Figure8 {
+    let voters: Vec<NodeId> = (1..=5).collect();
+    let make = |id: NodeId, term: Term, entries: Vec<Entry>| {
+        let mut cfg = Config::new(id, voters.clone());
+        if id == 1 {
+            cfg.max_append_bytes = 1;
+        }
+        #[cfg(feature = "bugs")]
+        {
+            if old_term_commit_defect {
+                cfg.bug = Some(crate::bugs::Bug::CommitOldTerm);
+            }
+        }
+        #[cfg(not(feature = "bugs"))]
+        let _ = old_term_commit_defect;
+        let hs = HardState {
+            term,
+            vote: Some(5),
+        };
+        (id, Raft::new(cfg, hs, None, entries).unwrap())
+    };
+    let one = data_entry(1, 1, "one");
+    let nodes: BTreeMap<NodeId, Raft> = [
+        make(1, 3, vec![one.clone(), data_entry(2, 2, "from term 2")]),
+        make(2, 3, vec![one.clone(), data_entry(2, 2, "from term 2")]),
+        make(3, 3, vec![one.clone()]),
+        make(4, 3, vec![one.clone()]),
+        make(5, 3, vec![one, data_entry(3, 2, "from term 3")]),
+    ]
+    .into_iter()
+    .collect();
+    let mut net = Net::from_nodes(nodes);
+
+    // Node 1 is elected in term 4 by nodes 2 and 3; nodes 4 and 5 are unreachable.
+    net.isolated.extend([4, 5]);
+    for _ in 0..100 {
+        net.entropy = net.entropy.wrapping_add(1);
+        let e = net.entropy;
+        net.nodes.get_mut(&1).unwrap().tick(e);
+        // Stop as soon as the second vote has been counted, before node 1 has replicated anything.
+        net.drain_until(|m| {
+            m.from == 3 && m.to == 1 && matches!(m.body, Body::VoteResp { granted: true })
+        });
+        if net.nodes[&1].role() == Role::Leader {
+            break;
+        }
+    }
+    assert_eq!(net.nodes[&1].role(), Role::Leader);
+    assert_eq!(net.nodes[&1].status().term, 4);
+
+    // Replicate until node 3 has acknowledged index 2, and not one message further.
+    net.drain_until(|m| {
+        m.from == 3
+            && m.to == 1
+            && matches!(
+                m.body,
+                Body::AppendResp {
+                    success: true,
+                    match_index: 2,
+                    ..
+                }
+            )
+    });
+    assert_eq!(
+        net.nodes[&1].status().last_index,
+        3,
+        "the no-op is at index 3"
+    );
+    let ready = net.nodes.get_mut(&1).unwrap().take_ready();
+    let node1_committed = ready.committed.iter().map(|e| (e.index, e.term)).collect();
+
+    // Node 1 dies; node 2 is cut off. Nodes 3, 4 and 5 elect node 5, the only one with a term-3 entry.
+    net.queue.clear();
+    net.isolated.clear();
+    net.isolated.extend([1, 2]);
+    let leader = net.elect();
+    assert_eq!(
+        leader, 5,
+        "only node 5 has a log that nodes 3 and 4 will vote for"
+    );
+    net.propose(5, "after");
+    net.tick(5);
+    let node3_term_at_2 = net.nodes[&3]
+        .log_entries()
+        .iter()
+        .find(|e| e.index == 2)
+        .map(|e| e.term);
+    Figure8 {
+        node1_committed,
+        node3_term_at_2,
+    }
+}
+
+#[test]
+fn an_entry_from_an_older_term_is_not_committed_by_counting_replicas() {
+    let r = figure_8(false);
+    assert!(
+        r.node1_committed.iter().all(|&(index, _)| index < 2),
+        "node 1 committed an old-term entry: {:?}",
+        r.node1_committed
+    );
+    // Nothing was committed, so replacing the entry at index 2 loses nothing.
+    assert_eq!(r.node3_term_at_2, Some(3));
+}
+
+/// With the guard removed the same schedule commits the term-2 entry and then loses it.
+#[cfg(feature = "bugs")]
+#[test]
+fn figure_8_loses_a_committed_entry_when_the_term_guard_is_removed() {
+    let r = figure_8(true);
+    assert!(
+        r.node1_committed.contains(&(2, 2)),
+        "the defect should commit index 2 from term 2, got {:?}",
+        r.node1_committed
+    );
+    assert_eq!(
+        r.node3_term_at_2,
+        Some(3),
+        "and a later leader overwrites that committed entry"
+    );
 }

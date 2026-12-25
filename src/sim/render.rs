@@ -437,8 +437,8 @@ pub fn terminal(outcome: &Outcome, width: usize, color: bool) -> String {
         "{}{}",
         label(""),
         p.dim(&format!(
-            "{} crashes ({} with a torn or lost tail)   {} partitions   {} elections   {} commits   {} snapshots",
-            st.crashes, st.torn_writes, st.partitions, st.elections, st.max_commit, st.snapshots
+            "{} crashes ({} process kills, {} with a torn or lost tail)   {} partitions   {} elections   {} commits   {} snapshots",
+            st.crashes, st.kills, st.torn_writes, st.partitions, st.elections, st.max_commit, st.snapshots
         ))
     );
     let _ = writeln!(
@@ -796,9 +796,10 @@ pub fn svg(outcome: &Outcome) -> String {
         );
         let _ = writeln!(
             s,
-            r##"<text x="{left}" y="{y}" fill="#6e6e6e" font-size="11">{c} crashes ({torn} torn) · {p} partitions · {e} elections · {cm} commits · {ok} acked · {unk} timed out · {msg} messages, {lost} lost</text>"##,
+            r##"<text x="{left}" y="{y}" fill="#6e6e6e" font-size="11">{c} crashes ({kills} kills, {torn} torn) · {p} partitions · {e} elections · {cm} commits · {ok} acked · {unk} timed out · {msg} messages, {lost} lost</text>"##,
             y = verdict_y + 20.0,
             c = st.crashes,
+            kills = st.kills,
             torn = st.torn_writes,
             p = st.partitions,
             e = st.elections,

@@ -1,4 +1,9 @@
 //! A simulated disk that loses unsynced bytes and tears writes when a node crashes.
+//!
+//! Two kinds of crash are modelled. A *power cut* keeps the synced bytes and a random part of
+//! the unsynced ones. A *process kill* keeps everything that was written: the bytes sit in the
+//! operating system's cache, so the restarted process reads them, but they are still not on disk
+//! and a later power cut can take them.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -17,8 +22,12 @@ struct File {
 #[derive(Debug)]
 struct Disk {
     files: BTreeMap<String, File>,
-    /// Number of further mutating calls before the simulated power cut.
+    /// Number of further mutating calls before the simulated crash.
     armed: Option<u32>,
+    /// Whether the armed crash is a process kill rather than a power cut.
+    armed_kill: bool,
+    /// Whether the crash that happened was a process kill.
+    killed: bool,
     crashed: bool,
     rng: Rng,
     torn_writes: u64,
@@ -77,6 +86,13 @@ impl Disk {
         }
     }
 
+    /// Mark the crash as happened.
+    fn die(&mut self) -> io::Error {
+        self.crashed = true;
+        self.killed = self.armed_kill;
+        crashed()
+    }
+
     fn hit(&mut self) -> io::Result<bool> {
         if self.crashed {
             return Err(crashed());
@@ -98,15 +114,20 @@ impl SimFs {
         SimFs(Rc::new(RefCell::new(Disk {
             files: BTreeMap::new(),
             armed: None,
+            armed_kill: false,
+            killed: false,
             crashed: false,
             rng,
             torn_writes: 0,
         })))
     }
 
-    /// Cut the power after `calls` more mutating calls (0 means the very next one).
-    pub fn arm(&self, calls: u32) {
-        self.0.borrow_mut().armed = Some(calls);
+    /// Crash after `calls` more mutating calls (0 means the very next one): a power cut, or a
+    /// process kill if `kill` is set.
+    pub fn arm(&self, calls: u32, kill: bool) {
+        let mut d = self.0.borrow_mut();
+        d.armed = Some(calls);
+        d.armed_kill = kill;
     }
 
     /// Whether a simulated power cut has happened and the node has not been restarted.
@@ -119,8 +140,28 @@ impl SimFs {
         self.0.borrow().torn_writes
     }
 
+    /// Whether the crash that just happened was a process kill.
+    pub fn was_kill(&self) -> bool {
+        self.0.borrow().killed
+    }
+
+    /// The process dies: every byte written so far stays readable but unsynced bytes stay unsynced.
+    pub fn kill(&self) {
+        let mut d = self.0.borrow_mut();
+        d.armed = None;
+        d.armed_kill = false;
+        d.crashed = false;
+        d.killed = false;
+    }
+
     /// Power loss: every file keeps its synced bytes plus whatever part of the unsynced bytes reached the disk.
+    ///
+    /// If an armed crash fired as a process kill this behaves like [`SimFs::kill`].
     pub fn crash(&self) {
+        if self.was_kill() {
+            self.kill();
+            return;
+        }
         let mut d = self.0.borrow_mut();
         let names: Vec<String> = d.files.keys().cloned().collect();
         for name in names {
@@ -141,6 +182,7 @@ impl SimFs {
             }
         }
         d.armed = None;
+        d.armed_kill = false;
         d.crashed = false;
     }
 }
@@ -161,8 +203,7 @@ impl Fs for SimFs {
     fn append(&mut self, name: &str, data: &[u8]) -> io::Result<()> {
         let mut d = self.0.borrow_mut();
         if d.hit()? {
-            d.crashed = true;
-            return Err(crashed());
+            return Err(d.die());
         }
         d.files
             .entry(name.to_owned())
@@ -175,6 +216,10 @@ impl Fs for SimFs {
     fn sync(&mut self, name: &str) -> io::Result<()> {
         let mut d = self.0.borrow_mut();
         if d.hit()? {
+            if d.armed_kill {
+                // The process dies before the fsync call completes; the written bytes stay in the cache.
+                return Err(d.die());
+            }
             // The power fails in the middle of the flush.
             let pending = d
                 .files
@@ -188,8 +233,7 @@ impl Fs for SimFs {
             if let Some(f) = d.files.get_mut(name) {
                 f.synced.extend_from_slice(&kept);
             }
-            d.crashed = true;
-            return Err(crashed());
+            return Err(d.die());
         }
         if let Some(f) = d.files.get_mut(name) {
             let pending = std::mem::take(&mut f.unsynced);
@@ -201,8 +245,7 @@ impl Fs for SimFs {
     fn truncate(&mut self, name: &str, len: u64) -> io::Result<()> {
         let mut d = self.0.borrow_mut();
         if d.hit()? {
-            d.crashed = true;
-            return Err(crashed());
+            return Err(d.die());
         }
         if let Some(f) = d.files.get_mut(name) {
             let len = usize::try_from(len).unwrap_or(usize::MAX);
@@ -232,8 +275,7 @@ impl Fs for SimFs {
                     },
                 );
             }
-            d.crashed = true;
-            return Err(crashed());
+            return Err(d.die());
         }
         d.files.insert(
             name.to_owned(),

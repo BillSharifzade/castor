@@ -147,6 +147,8 @@ pub struct SimStats {
     pub crashes: u64,
     /// Crashes that left a torn or lost tail.
     pub torn_writes: u64,
+    /// Crashes that were process kills (written bytes survive) rather than power cuts.
+    pub kills: u64,
     /// Partitions started.
     pub partitions: u64,
     /// Messages sent.
@@ -254,6 +256,16 @@ struct Hist<Op, Ret> {
     complete: Option<(u64, Ret)>,
     dropped: bool,
     is_read: bool,
+}
+
+/// Whether a crash is a process kill (bytes already written survive) rather than a power cut. It is
+/// derived from the time, the node and a counter, so the choice costs no random numbers and every
+/// run stays a function of its seed.
+fn kill_now(now: u64, node: usize, salt: u64) -> bool {
+    let mut x = now ^ ((node as u64) << 56) ^ salt.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    (x ^ (x >> 31)) % 100 < 35
 }
 
 /// A healthy run takes about 100 thousand events; a run far beyond that is a livelock.
@@ -650,7 +662,17 @@ impl<'a, W: Workload> World<'a, W> {
         let slot = &mut self.slots[i];
         let snapshots = slot.node.take().map_or(0, |n| n.stats().snapshots);
         slot.epoch += 1;
-        slot.fs.crash();
+        let killed = if slot.fs.is_crashed() {
+            slot.fs.was_kill()
+        } else {
+            kill_now(self.now, i, self.stats.crashes)
+        };
+        if killed {
+            slot.fs.kill();
+        } else {
+            slot.fs.crash();
+        }
+        self.stats.kills += u64::from(killed);
         let total = slot.fs.torn_writes();
         let torn = total > slot.torn_seen;
         slot.torn_seen = total;
@@ -742,7 +764,8 @@ impl<'a, W: Workload> World<'a, W> {
                 let i = self.rng.below(n as u64) as usize;
                 if self.slots[i].node.is_some() {
                     let calls = self.rng.below(4) as u32;
-                    self.slots[i].fs.arm(calls);
+                    let kill = kill_now(self.now, i, calls.into());
+                    self.slots[i].fs.arm(calls, kill);
                 }
             }
             85..=92 => {

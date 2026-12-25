@@ -84,20 +84,67 @@ The log is one append-only file of records:
 len:u32le | crc32c:u32le | kind:u8 | payload       (len covers kind and payload)
 ```
 
-The checksum covers the length too. Kinds are hard state (term and vote), entry, and truncate-from. Truncating a
-conflicting suffix is a record rather than a file operation, so every write is an append and a torn write can
-only damage the end of the file. Recovery reads records until the first that is short, has an impossible length,
-fails its checksum or does not parse, cuts the file there and continues. A zero-filled block cannot be mistaken
-for a record because a length of zero is invalid.
+The checksum covers the length too. Kinds are hard state (term and vote), entry, truncate-from, and
+*durable*. Truncating a conflicting suffix is a record rather than a file operation, so every write is an
+append and a torn write can only damage the end of the file. A zero-filled block cannot be mistaken for a
+record because a length of zero is invalid.
 
-Compaction writes the snapshot file (temporary file, `fsync`, rename, directory `fsync`) and then replaces the
-log in the same way with one that holds the hard state and the entries after the snapshot. If the process dies
-between the two, recovery finds a snapshot that is ahead of the log and skips the entries it already covers.
+### Torn tail or corruption
 
-**Corruption in the middle of the log is treated like a torn tail**: the log is cut at the first bad record.
-That is safe for crashes, because only unsynced bytes can be damaged, but a bit flip in old, synced data would
-silently shorten the log. A production system should refuse to start in that case. Castor does not yet
-distinguish the two.
+Each flush begins with a durable record that states how long the file already was when the flush began and
+had been `fsync`ed. Recovery reads records until the first that is short, has an impossible length, fails its
+checksum or does not parse. It then looks at what lies beyond that point:
+
+* If the damage is at or after every offset that an intact durable record declares synced, only unsynced bytes
+  can be affected. That is what a crash during a flush leaves behind, so the file is cut there and synced.
+* If it lies *below* a declared offset, or the file ends below one, bytes that had been acknowledged are
+  damaged. Recovery refuses to start, naming the file and the offset, and says that the node must be rebuilt
+  from its peers. A bit flip in an old record is therefore never mistaken for a torn tail and never silently
+  shortens the log.
+
+To look beyond a damaged record, whose length cannot be trusted, recovery scans every later byte offset for
+an intact durable record. This costs one pass over the file and only happens when damage was found.
+
+What cannot be told apart: damage in the *last* flush. Its durable record declares only what was synced
+before it, so a flipped bit in the last records looks like a torn write and is cut. Those entries were
+acknowledged, so this is a real limit; it shrinks to one group commit. A client who can choose a value could
+also store bytes in it that look like a durable record. If a crash then tears that very entry, recovery refuses
+to start instead of cutting. That fails safe (no data is lost, an operator is asked to look) and needs a crash
+at the right moment.
+
+### Recovered bytes are made durable
+
+A process that was killed after `write` and before `fsync` leaves bytes that the next process reads from the
+operating system's cache. When the leader resends the same entries the follower finds them already present,
+creates no storage operation, and therefore would never sync them, yet it acknowledges them. A power cut
+would then lose an acknowledged entry. `Wal::open` therefore syncs the log (and `DirFs::open` the directory
+and its parent) before it returns, whether or not anything was cut. The simulator models both power cuts and
+process kills so that this is tested, and `skip-recovery-sync` is the defect that removes the sync.
+
+### Whose directory is it
+
+The first start writes an `identity` file with the node id and the sorted member ids. Every start compares it
+and refuses a mismatch, so node 2 cannot be started on node 1's directory, and a directory cannot be reused
+by a cluster with other members. A log without an identity file is refused. A node that lost its directory
+must not rejoin under the same id: with an empty log it has forgotten its votes and may vote twice in one
+term. Membership is fixed, so such a node can only be replaced by restoring a copy or rebuilding the cluster.
+
+### One process per directory
+
+`serve` takes an exclusive `flock` on `lock` in the data directory before it reads anything, and binds both
+ports before recovery. A second server on the same directory therefore stops at the lock and never gets as far
+as cutting a "torn tail" off a log that the first one is appending to.
+
+### Compaction
+
+Compaction writes the snapshot file (temporary file, `fsync`, rename, directory `fsync`) and then replaces
+the log in the same way with one that holds the hard state and the entries after the snapshot. If the process
+dies between the two, recovery finds a snapshot that is ahead of the log and skips the entries it already
+covers. That is harmless for a snapshot the node took itself, whose term agrees with its log. For a snapshot
+installed from a leader the old log may hold a suffix that conflicts with the snapshot: recovery compares the
+term the log gave to the snapshot's index with the snapshot's own term and, if they differ, drops the whole
+old log and rewrites it. When a snapshot is installed the state machine restores it first and the files are
+written second, so a snapshot that does not decode is never persisted.
 
 ## Peer authentication
 
@@ -140,7 +187,10 @@ the append and the `fsync`, or between the snapshot file and the log rewrite. Wr
 leaves the old file or the new one.
 
 **Faults.** The nemesis starts and heals partitions, crashes random nodes or the leader, cuts the power
-to every node or to a random majority at once, and arms a crash that fires right after a node grants a vote.
+to every node or to a random majority at once, arms a crash that fires right after a node grants a vote, and runs one scripted scenario for durability bugs: a process kill between a node's `write` and `fsync`, then, after it restarts, a power cut right after its first acknowledgement that was not preceded by an `fsync`, followed by the failure of the leader that received that acknowledgement for most of a second.
+About a third of the crashes are process kills instead of power cuts: the process dies but every byte it had
+written stays readable, still unsynced, so a later power cut can take it. A kill that lands between `write`
+and `fsync` is what exposes a recovery that trusts the page cache.
 Restarts come back after a few milliseconds or up to a second.
 
 **Clients.** Several clients send single-key operations (`GET`, `SET`, `SET NX`, `INCRBY`, `DEL`) over a few hot
@@ -171,9 +221,9 @@ writes), generated histories from a real register, and mutations of those.
 
 ### Injected defects
 
-Behind the `bugs` feature are five deliberate defects. Each is a one-line change in the real code, enabled by a
-`Config` field, and each has a test that names a seed on which the simulator detects it and checks that the
-same seed passes without the defect.
+Behind the `bugs` feature are seven deliberate defects. Each is a small change in the real code, enabled by a
+`Config` field. Six have a test that names a seed on which the simulator detects them and checks that the same
+seed passes without the defect. The seventh is covered by a directed test.
 
 | defect | what it does | caught by |
 |---|---|---|
@@ -182,11 +232,16 @@ same seed passes without the defect.
 | `stale-read` | a leader answers reads without a leadership round | linearizability |
 | `no-truncate` | a follower keeps conflicting entries instead of replacing them | log divergence |
 | `short-quorum` | commit needs one replica fewer than a majority | log divergence |
+| `skip-recovery-sync` | recovery does not sync the bytes it read, so entries that were only in the page cache when the process was killed are acknowledged without being on disk; it needs a kill between `write` and `fsync`, a resent append acknowledged without a sync, a power cut, and the loss of the leader that heard the acknowledgement | log divergence |
+| `commit-old-term` | the leader counts replicas for an entry of an older term | a directed test, not a random seed |
 
-A sixth defect, committing entries from older terms by counting replicas (figure 8 of the Raft paper), was
-implemented and run for about 10,000 seeds across earlier versions of the fault mix. The simulator never
-found it, so it was removed rather than listed as caught. The correct code only commits by counting replicas for entries of the leader's own term; no test targets
-that rule directly.
+`commit-old-term` is the one random seeds did not find: about 10,000 seeds across earlier versions of the fault
+mix never produced it, because a new leader's no-op usually travels in the same message as the old entries and
+hides the mistake. It is caught by a directed test instead. `figure_8` in `src/raft/tests.rs` replays the
+schedule from figure 8 of the Raft paper on five hand-built nodes, one message at a time. With the term check
+the leader refuses to commit the old entry and nothing is lost; with the defect it commits it, and a later
+leader overwrites the committed entry. The correct version of that test runs on every `cargo test`, the
+defective one needs `--features bugs`.
 
 ## Extension point
 

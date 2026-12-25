@@ -162,7 +162,7 @@ A violation stops the run and is reported with the seed. `castor sim --seed N` r
 an invocation time, and a response time and result if one arrived. An operation without a response is treated
 as concurrent with everything after its invocation and may take effect at any point, or never. Operations
 refused by a non-leader are dropped (they did not run), and timed-out reads are dropped (they have no effect).
-Memory is bounded by a cache limit and the search by a step budget; running out of either reports *unknown*,
+Memory is bounded by a cache limit (entries and bytes) and the search by a step budget; running out of either reports *unknown*,
 never *linearizable*, and the soak run counts such seeds.
 
 The checker is tested on histories known to be linearizable, histories known not to be (stale reads,

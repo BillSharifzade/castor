@@ -1,5 +1,7 @@
 //! The `castor` command: `serve`, `sim`, `soak`.
 
+#![forbid(unsafe_code)]
+
 mod cli;
 
 use std::process::ExitCode;

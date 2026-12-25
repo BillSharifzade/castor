@@ -74,7 +74,7 @@ A follower answers `-MOVED 0 host:port` with the leader's address, so `redis-cli
 
 ## What has been checked
 
-**Tests:** TESTS_TOTAL tests in total, all passing: TESTS_BREAKDOWN. `cargo fmt --check` and `cargo clippy --all-targets --all-features -- -D warnings` are clean.
+**Tests:** 89 tests, all passing: 71 unit tests (including property tests), 8 network tests against a running server, 3 cluster tests with real processes, 5 simulation tests and 2 tests in the worked example. Run them with `cargo test --all-features`. `cargo fmt --check` and `cargo clippy --all-targets --all-features -- -D warnings` are clean.
 
 **The simulator finds real defects.** With the `bugs` feature, five deliberately broken variants can be switched on. Each has a test that names a seed, shows that the simulator reports a violation on it, and shows that the same seed passes with the defect off.
 
@@ -92,7 +92,7 @@ cargo run --release --features bugs -- sim --seed 439 --bug forget-vote
 
 A sixth variant, committing entries of earlier terms by counting replicas (figure 8 in the Raft paper), was run for about 10,000 seeds across earlier versions of the fault mix and was never caught. I removed it instead of listing it. That is a gap in what the simulator can find, and it says nothing about whether the correct code is right on that point.
 
-**The correct code survives many seeds.** SOAK_SENTENCE CI runs the first 60 seeds on every push.
+**The correct code survives many seeds.** Seeds 0 to 4999 all passed, in two runs of 2,000 and 3,000 seeds: 26.7 million operations checked for linearizability, 50,618 crashes, 11,982 partitions and 31,743 elections, with the checker's budget exhausted on none of them (32 hours of virtual time, 627 seconds of real time in total on two threads of a machine with a load average around 25 to 35). CI runs the first 60 seeds on every push. I did not run more than 5,000.
 
 ```sh
 COUNT=2000 JOBS=2 scripts/soak.sh
@@ -106,7 +106,7 @@ COUNT=2000 JOBS=2 scripts/soak.sh
 
 ## Measured results
 
-FAILOVER_SENTENCE
+**Failover.** `tests/cluster.rs` kills the leader of a three-process cluster while eight threads write, and times how long it takes until a write succeeds. Five runs gave 174, 174, 177, 210 and 350 ms (election timeouts are 100 to 200 ms and ticks are 10 ms). These came from the unoptimised test build on a loaded machine, with the three processes on one disk. `CASTOR_FAILOVER_RUNS=5 cargo test --all-features --test cluster killing -- --nocapture` reproduces them. In every run, every acknowledged write was still there afterwards. The test fails if recovery takes longer than 3 seconds.
 
 Throughput and latency use `redis-benchmark` and fsync before every acknowledgement. The binary called `redis-benchmark` on the machine I used is Valkey's `valkey-benchmark 9.2.2`, so these are not figures from the Redis project's own tool.
 
@@ -114,11 +114,24 @@ Throughput and latency use `redis-benchmark` and fsync before every acknowledgem
 scripts/bench.sh
 ```
 
-BENCH_CONDITIONS
+One run on Linux 7.3.9 on six hardware threads, with the benchmark client, the server nodes and everything else on the machine sharing them. **The machine was heavily loaded by other programs: the load average was 27 during the run.** The log directory was on btrfs on an NVMe disk, where a synchronous 4 KiB write took 1.7 ms. Defaults of the script: 50 clients, 16-byte values, 20,000 writes or 100,000 reads per row.
 
-BENCH_TABLE
+| scenario                   | nodes | clients | pipeline | requests/s  | avg ms  | p50 ms  | p99 ms  |
+|----------------------------|-------|---------|----------|-------------|---------|---------|---------|
+| SET, fsync before ack      |     1 |      50 |        1 |        5765 |    7.86 |    7.21 |   20.00 |
+| SET, one client            |     1 |       1 |        1 |         409 |    2.43 |    2.31 |    8.69 |
+| SET, pipelined             |     1 |      50 |       16 |       37244 |   18.69 |   16.80 |   39.84 |
+| INCR                       |     1 |      50 |        1 |        5736 |    8.03 |    6.95 |   26.51 |
+| GET, ReadIndex per batch   |     1 |      50 |        1 |       11574 |    3.38 |    2.98 |   10.55 |
+| SET, fsync before ack      |     3 |      50 |        1 |        2678 |   18.09 |   17.10 |   40.48 |
+| SET, one client            |     3 |       1 |        1 |         139 |    7.14 |    6.22 |   20.94 |
+| SET, pipelined             |     3 |      50 |       16 |       22447 |   32.65 |   31.47 |   57.25 |
+| INCR                       |     3 |      50 |        1 |        2876 |   16.80 |   15.20 |   43.90 |
+| GET, ReadIndex per batch   |     3 |      50 |        1 |       20708 |    1.91 |    1.92 |    5.25 |
 
-How to read it: the first column of requests with 50 clients shows what group commit buys; a single client pays for one `fsync` per request, which is what the 1.7 ms synchronous write above costs. Three nodes are slower than one because every write waits for a second node to make it durable. All three nodes write to the same disk and run on the same machine, so this says how much work the code does per request, not how a real cluster on three machines would behave. The `GET` rows depend heavily on noise: the three-node figure being higher than the one-node figure is not something to read into. I did not compare Castor with any other software.
+I have not measured a quiet machine. Run the script on yours.
+
+How to read it: with 50 clients one `fsync` covers many writes, so throughput is far above one over the `fsync` time; a single client pays for a whole `fsync` per request. Three nodes are slower than one because every write waits for a second node to make it durable. All three nodes write to the same disk and run on the same machine, so this says how much work the code does per request, not how a real cluster on three machines would behave. The `GET` rows are noisy: the three-node figure being higher than the one-node figure is a sign of the load on the machine, not of anything in the code. I did not compare Castor with any other software.
 
 ## Design decisions
 
@@ -160,7 +173,7 @@ How to read it: the first column of requests with 50 clients shows what group co
 * The simulator tests the keys and operations its workload generates (single-key operations on a few hot keys). It does not exercise multi-key commands.
 * The simulator's disk model is mine. It does not reproduce every way real storage fails (for example a reordered write across files or a lying `fsync`).
 * The failover test and `scripts/bench.sh` need a Unix system. Everything was measured on one Linux machine.
-* The throughput numbers are from a heavily loaded machine; see above.
+* The throughput numbers are from one run on a heavily loaded machine; see above.
 
 ## Layout
 

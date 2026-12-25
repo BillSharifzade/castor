@@ -57,7 +57,7 @@ A follower answers `-MOVED 0 host:port` with the leader's address. `redis-cli -c
 
 ## What has been checked
 
-105 tests pass with `cargo test --all-features`: 82 unit tests (including property tests and the figure 8 schedule), 8 against a running server, 3 and 5 with real processes (kill the leader; the data directory), 5 on the simulator and 2 on the worked example. `cargo fmt --check` and `cargo clippy --all-targets --all-features -- -D warnings` are clean.
+106 tests pass with `cargo test --all-features`: 83 unit tests (including property tests and the figure 8 schedule), 8 against a running server, 3 and 5 with real processes (kill the leader; the data directory), 5 on the simulator and 2 on the worked example. `cargo fmt --check` and `cargo clippy --all-targets --all-features -- -D warnings` are clean.
 
 Seven deliberately broken variants can be switched on with `--features bugs`. Six are caught by a named seed, and the test also checks that the seed passes without the defect:
 

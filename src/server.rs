@@ -125,15 +125,28 @@ impl Handle {
     }
 }
 
-/// Take an exclusive lock on the data directory for as long as the returned file lives.
+/// The lock on the data directory, released when this is dropped.
+///
+/// Closing the file is not enough. If another thread is starting a program at that moment, the
+/// child holds a copy of every descriptor until it runs `exec`, and the lock lives as long as any
+/// copy does. Unlocking releases it at once.
+struct DirLock(File);
+
+impl Drop for DirLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
+/// Take an exclusive lock on the data directory for as long as the returned value lives.
 ///
 /// Two processes on one directory would each read the log while the other appends, take a
 /// partial record for a torn tail and cut it off. The lock is taken before anything is read.
-fn lock_data_dir(dir: &Path) -> io::Result<File> {
+fn lock_data_dir(dir: &Path) -> io::Result<DirLock> {
     let path = dir.join("lock");
     let file = OpenOptions::new().create(true).append(true).open(&path)?;
     match file.try_lock() {
-        Ok(()) => Ok(file),
+        Ok(()) => Ok(DirLock(file)),
         Err(TryLockError::WouldBlock) => Err(io::Error::new(
             io::ErrorKind::AddrInUse,
             format!(
@@ -712,5 +725,25 @@ async fn peer_listener_task(
                 }
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn closing_frees_the_directory_while_a_copy_of_the_lock_is_open() {
+        let dir = std::env::temp_dir().join(format!("castor-lock-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let lock = lock_data_dir(&dir).unwrap();
+        // What a program being started by another thread holds for a moment.
+        let copy = lock.0.try_clone().unwrap();
+        assert!(lock_data_dir(&dir).is_err(), "one user at a time");
+        drop(lock);
+        let again = lock_data_dir(&dir);
+        drop(copy);
+        std::fs::remove_dir_all(&dir).unwrap();
+        again.unwrap();
     }
 }

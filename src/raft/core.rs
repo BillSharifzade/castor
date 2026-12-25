@@ -921,8 +921,7 @@ impl Raft {
         if n <= self.commit {
             return;
         }
-        let current_term = self.log.term_at(n) == Some(self.hs.term);
-        if !(current_term || self.cfg.has_bug(crate::bugs::Bug::CommitOldTerm)) {
+        if self.log.term_at(n) != Some(self.hs.term) {
             return;
         }
         self.commit = n;

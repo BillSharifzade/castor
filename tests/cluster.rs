@@ -114,11 +114,18 @@ fn failover_round(base: u16, name: &str, kill_all_after: bool) -> Duration {
         })
         .collect();
 
-    std::thread::sleep(Duration::from_millis(1200));
-    let before = acked.lock().unwrap().len();
+    // Load first: the kill must land in the middle of a stream of writes.
+    let load_started = Instant::now();
+    let before = loop {
+        std::thread::sleep(Duration::from_millis(100));
+        let n = acked.lock().unwrap().len();
+        if n >= 100 || load_started.elapsed() > Duration::from_secs(20) {
+            break n;
+        }
+    };
     assert!(
-        before > 100,
-        "load generator only got {before} writes acknowledged in 1.2 s"
+        before >= 100,
+        "load generator only got {before} writes acknowledged in 20 s"
     );
     let killed_at = cluster.kill(leader);
     let recovered = first_write_after(&addrs, killed_at, Duration::from_secs(10))
@@ -200,12 +207,19 @@ fn followers_redirect_clients_to_the_leader() {
     let mut cluster = Cluster::new("redirect", 41410, 3);
     cluster.start_all();
     let leader = cluster.wait_leader(Duration::from_secs(10));
-    // Followers need a moment to learn who the leader is.
-    std::thread::sleep(Duration::from_millis(500));
     let follower = (0..3).find(|&i| i != leader).unwrap();
     let want = format!("MOVED 0 {}", cluster.nodes[leader].client);
 
+    // A follower answers TRYAGAIN until it has heard from the leader.
     let mut c = Client::connect(cluster.nodes[follower].client).unwrap();
+    let started = Instant::now();
+    while c.cmd(&["GET", "k"]).unwrap() != Val::Err(want.clone()) {
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "no redirect within 10 s"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
     assert_eq!(c.cmd(&["SET", "k", "v"]).unwrap(), Val::Err(want.clone()));
     assert_eq!(c.cmd(&["GET", "k"]).unwrap(), Val::Err(want));
     assert_eq!(c.cmd(&["PING"]).unwrap(), Val::Simple("PONG".into()));

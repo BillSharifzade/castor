@@ -100,10 +100,10 @@ mod bugs {
 
     /// Each defect, a seed that exposes it, and which check notices.
     const CAUGHT: [(Bug, u64, K); 5] = [
-        (Bug::ForgetVote, 0, K::ElectionSafety),
-        (Bug::AckBeforeFsync, 0, K::LogDivergence),
-        (Bug::StaleRead, 0, K::NotLinearizable),
-        (Bug::NoTruncate, 0, K::LogDivergence),
+        (Bug::ForgetVote, 439, K::ElectionSafety),
+        (Bug::AckBeforeFsync, 5, K::LogDivergence),
+        (Bug::StaleRead, 14, K::NotLinearizable),
+        (Bug::NoTruncate, 4, K::LogDivergence),
         (Bug::ShortQuorum, 0, K::LogDivergence),
     ];
 

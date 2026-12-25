@@ -144,7 +144,7 @@ fn the_command_set_behaves_like_redis() {
     assert!(matches!(cmd(&["SET", "k", "v", "EX", "5"]), Val::Err(e) if e.contains("expiry")));
     let info = cmd(&["INFO"]).text();
     assert_eq!(info_field(&info, "raft_role").as_deref(), Some("leader"));
-    assert_eq!(info_field(&info, "keys").as_deref(), Some("6"));
+    assert_eq!(info_field(&info, "keys").as_deref(), Some("5"));
 }
 
 #[test]

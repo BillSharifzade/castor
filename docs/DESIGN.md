@@ -171,7 +171,7 @@ writes), generated histories from a real register, and mutations of those.
 
 ### Injected defects
 
-Behind the `bugs` feature are six deliberate defects. Each is a one-line change in the real code, enabled by a
+Behind the `bugs` feature are five deliberate defects. Each is a one-line change in the real code, enabled by a
 `Config` field, and each has a test that names a seed on which the simulator detects it and checks that the
 same seed passes without the defect.
 
@@ -182,7 +182,11 @@ same seed passes without the defect.
 | `stale-read` | a leader answers reads without a leadership round | linearizability |
 | `no-truncate` | a follower keeps conflicting entries instead of replacing them | log divergence |
 | `short-quorum` | commit needs one replica fewer than a majority | log divergence |
-| `commit-old-term` | the leader counts replicas for entries of older terms | see the README |
+
+A sixth defect, committing entries from older terms by counting replicas (figure 8 of the Raft paper), was
+implemented and run for about 10,000 seeds across earlier versions of the fault mix. The simulator never
+found it, so it was removed rather than listed as caught. The correct code only commits by counting replicas for entries of the leader's own term; no test targets
+that rule directly.
 
 ## Extension point
 

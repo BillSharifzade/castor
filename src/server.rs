@@ -389,12 +389,13 @@ async fn client_conn(stream: TcpStream, shared: Arc<Shared>) {
     let (mut rd, wr) = stream.into_split();
     let mut wr = BufWriter::with_capacity(32 * 1024, wr);
     let mut buf = BytesMut::with_capacity(16 * 1024);
-    // A read that followed an unanswered write in the same pipeline waits for the next round, so
-    // that pipelined commands see each other's effects in order, as they do in Redis.
+    // A round holds only writes or only reads. When the pipeline switches from one to the other the
+    // command waits for the next round, so pipelined commands see each other's effects in order,
+    // as they do in Redis.
     let mut carry: Option<Vec<Bytes>> = None;
     loop {
         let mut pending: Vec<Pending> = Vec::new();
-        let mut writes_in_flight = false;
+        let mut round_is_write: Option<bool> = None;
         let mut fatal: Option<resp::ProtocolError> = None;
         let mut need_more = false;
         while pending.len() < 256 {
@@ -416,11 +417,16 @@ async fn client_conn(stream: TcpStream, shared: Arc<Shared>) {
                 continue;
             }
             let action = commands::interpret(&args);
-            if writes_in_flight && matches!(action, Action::Read(_)) {
+            let is_write = match action {
+                Action::Write(_) => Some(true),
+                Action::Read(_) => Some(false),
+                _ => None,
+            };
+            if is_write.is_some() && round_is_write.is_some() && is_write != round_is_write {
                 carry = Some(args);
                 break;
             }
-            writes_in_flight |= matches!(action, Action::Write(_));
+            round_is_write = round_is_write.or(is_write);
             pending.push(submit(&shared, action).await);
         }
         let mut close = false;

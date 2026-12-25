@@ -8,7 +8,7 @@ The picture is real output: `castor sim --seed 7 --svg assets/timeline.svg`. Yel
 
 ## Try it
 
-Needs Rust 1.98 or newer on Linux or macOS. `redis-cli` or `valkey-cli` is optional.
+Needs Rust 1.98 or newer on Linux or macOS. `redis-cli` is optional; `valkey-cli` 9.2.2 behaves the same, including `-c`.
 
 ```sh
 cargo build --release

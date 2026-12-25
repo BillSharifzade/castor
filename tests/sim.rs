@@ -56,6 +56,7 @@ fn a_run_is_fully_determined_by_its_seed() {
 fn the_runs_really_inject_faults() {
     let mut crashes = 0;
     let mut torn = 0;
+    let mut kills = 0;
     let mut partitions = 0;
     let mut snapshots = 0;
     let mut lost = 0;
@@ -64,6 +65,7 @@ fn the_runs_really_inject_faults() {
         let s = run(seed).stats;
         crashes += s.crashes;
         torn += s.torn_writes;
+        kills += s.kills;
         partitions += s.partitions;
         snapshots += s.snapshots;
         lost += s.messages_lost;
@@ -71,6 +73,11 @@ fn the_runs_really_inject_faults() {
     }
     assert!(crashes > 50, "{crashes} crashes");
     assert!(torn > 5, "{torn} crashes left a torn or lost tail");
+    assert!(kills > 10, "{kills} process kills");
+    assert!(
+        kills < crashes,
+        "{kills} kills of {crashes} crashes: power cuts must remain"
+    );
     assert!(partitions > 20, "{partitions} partitions");
     assert!(snapshots > 20, "{snapshots} snapshots");
     assert!(lost > 1000, "{lost} lost messages");
@@ -98,13 +105,15 @@ mod bugs {
 
     use super::*;
 
-    /// Each defect, a seed that exposes it, and which check notices.
-    const CAUGHT: [(Bug, u64, K); 5] = [
+    /// Each defect, a seed that exposes it, and which check notices. `commit-old-term` is not here:
+    /// random seeds never found it, and `figure_8` in `src/raft/tests.rs` covers it.
+    const CAUGHT: [(Bug, u64, K); 6] = [
         (Bug::ForgetVote, 439, K::ElectionSafety),
-        (Bug::AckBeforeFsync, 5, K::LogDivergence),
-        (Bug::StaleRead, 14, K::NotLinearizable),
-        (Bug::NoTruncate, 4, K::LogDivergence),
+        (Bug::AckBeforeFsync, 9, K::LogDivergence),
+        (Bug::StaleRead, 18, K::NotLinearizable),
+        (Bug::NoTruncate, 10, K::LogDivergence),
         (Bug::ShortQuorum, 0, K::LogDivergence),
+        (Bug::SkipRecoverySync, 579, K::LogDivergence),
     ];
 
     #[test]

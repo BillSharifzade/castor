@@ -12,7 +12,7 @@ use crate::bugs::Bug;
 use crate::codec::{decode_message, encode_message};
 use crate::lin::{self, Budget, Event, Model, Verdict};
 use crate::node::{Node, NodeConfig, Output, Reply, Token};
-use crate::raft::{self, Message, NodeId, Role, Term};
+use crate::raft::{self, Body, Message, NodeId, Role, Term};
 use crate::sm::StateMachine;
 
 /// Everything a run depends on besides the seed.
@@ -211,6 +211,11 @@ enum Ev {
     },
     Nemesis,
     Restart(usize),
+    /// Crash a node and keep it down for `down_us` (a power cut or process kill chosen as usual).
+    CrashFor {
+        node: usize,
+        down_us: u64,
+    },
     EndFaults,
     StopClients,
     Finish,
@@ -247,6 +252,8 @@ struct Slot<S: StateMachine> {
     torn_seen: u64,
     vote_seen: Option<NodeId>,
     crash_on_vote: bool,
+    /// Power cut right after this node answers an append without having synced in that flush.
+    crash_on_unsynced_ack: bool,
 }
 
 struct Hist<Op, Ret> {
@@ -320,6 +327,7 @@ impl<'a, W: Workload> World<'a, W> {
                 torn_seen: 0,
                 vote_seen: None,
                 crash_on_vote: false,
+                crash_on_unsynced_ack: false,
             });
         }
         let mut world = World {
@@ -520,6 +528,7 @@ impl<'a, W: Workload> World<'a, W> {
             Ev::Timeout { client, token } => self.client_timeout(client, token),
             Ev::Nemesis => self.nemesis(),
             Ev::Restart(i) => self.restart(i),
+            Ev::CrashFor { node, down_us } => self.crash_as(node, None, Some(down_us)),
             Ev::EndFaults => self.end_faults(),
             Ev::StopClients => self.gen_clients = false,
             Ev::Finish => self.finish(),
@@ -596,6 +605,33 @@ impl<'a, W: Workload> World<'a, W> {
                 }
             }
         }
+        let unsynced_ack = !out.synced
+            && self.slots[i].crash_on_unsynced_ack
+            && out
+                .messages
+                .iter()
+                .any(|m| matches!(m.body, Body::AppendResp { success: true, .. }));
+        if unsynced_ack {
+            // The node answered an append without an fsync in this flush, then loses power, and the
+            // leader that heard the answer fails soon after and stays down long enough to lose its role.
+            self.slots[i].crash_on_unsynced_ack = false;
+            let leader = out
+                .messages
+                .iter()
+                .find(|m| matches!(m.body, Body::AppendResp { success: true, .. }))
+                .and_then(|m| usize::try_from(m.to).ok())
+                .and_then(|t| t.checked_sub(1));
+            for m in &out.messages {
+                self.send(i, m);
+            }
+            self.crash_as(i, Some(false), None);
+            if let Some(l) = leader.filter(|&l| l < self.cfg.nodes) {
+                let after = self.rng.range(1_000, 30_000);
+                let down_us = self.rng.range(600_000, 1_500_000);
+                self.push(self.now + after, Ev::CrashFor { node: l, down_us });
+            }
+            return;
+        }
         if power_cut {
             // The vote is durable and the answer gets out, then the power fails.
             self.slots[i].crash_on_vote = false;
@@ -656,6 +692,12 @@ impl<'a, W: Workload> World<'a, W> {
     }
 
     fn crash(&mut self, i: usize) {
+        self.crash_as(i, None, None);
+    }
+
+    /// Crash node `i`. `kill` forces a process kill (`Some(true)`) or a power cut (`Some(false)`);
+    /// `None` lets the armed crash or the time decide. `down_us` fixes how long it stays down.
+    fn crash_as(&mut self, i: usize, kill: Option<bool>, down_us: Option<u64>) {
         if self.slots[i].node.is_none() {
             return;
         }
@@ -665,7 +707,7 @@ impl<'a, W: Workload> World<'a, W> {
         let killed = if slot.fs.is_crashed() {
             slot.fs.was_kill()
         } else {
-            kill_now(self.now, i, self.stats.crashes)
+            kill.unwrap_or_else(|| kill_now(self.now, i, self.stats.crashes))
         };
         if killed {
             slot.fs.kill();
@@ -679,10 +721,10 @@ impl<'a, W: Workload> World<'a, W> {
         self.stats.snapshots += snapshots;
         self.stats.crashes += 1;
         self.record(TraceKind::Crash { node: i, torn });
-        let delay = if self.rng.chance(350) {
-            self.rng.range(500, 8_000)
-        } else {
-            self.rng.range(30_000, 1_200_000)
+        let delay = match down_us {
+            Some(d) => d,
+            None if self.rng.chance(350) => self.rng.range(500, 8_000),
+            None => self.rng.range(30_000, 1_200_000),
         };
         self.push(self.now + delay, Ev::Restart(i));
     }
@@ -751,7 +793,7 @@ impl<'a, W: Workload> World<'a, W> {
                 self.partition = Partition::default();
                 self.record(TraceKind::Heal);
             }
-            45..=59 => {
+            45..=54 => {
                 let i = self.rng.below(n as u64) as usize;
                 self.crash(i);
             }
@@ -771,6 +813,15 @@ impl<'a, W: Workload> World<'a, W> {
             85..=92 => {
                 let i = self.rng.below(n as u64) as usize;
                 self.slots[i].crash_on_vote = true;
+            }
+            55..=59 | 98..=99 => {
+                // Kill a node between the write and the fsync of its next flush. After it restarts, its
+                // first unsynced acknowledgement is followed by a power cut and the loss of the leader.
+                let i = self.rng.below(n as u64) as usize;
+                if self.slots[i].node.is_some() {
+                    self.slots[i].fs.arm(1, true);
+                    self.slots[i].crash_on_unsynced_ack = true;
+                }
             }
             93..=94 => {
                 for i in 0..n {

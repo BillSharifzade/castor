@@ -2,15 +2,7 @@
 
 ```sh
 scripts/bench.sh                              # builds, then runs everything below
-SKIP_`tests/cluster.rs` starts three `castor serve` processes, sends writes from eight threads, kills the leader
-with `SIGKILL` and times how long it takes until a write succeeds again. Five runs on a release build:
-99, 108, 115, 145 and 314 ms. Election timeouts are 100 to 200 ms with 10 ms ticks. In every run every
-acknowledged write was still present afterwards, and the test fails if recovery takes longer than 3 seconds.
-All three processes ran on one machine and one disk.
-
-```sh
-CASTOR_FAILOVER_RUNS=5 cargo test --release --test cluster killing -- --nocapture
-```=1 scripts/bench.sh              # only the throughput table
+SKIP_FAILOVER=1 scripts/bench.sh              # only the throughput table
 CASTOR_BENCH_DIR=/mnt/ssd scripts/bench.sh    # put the logs on another disk
 ```
 
